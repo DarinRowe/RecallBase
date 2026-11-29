@@ -76,7 +76,9 @@ export async function importWithRegistry(
     const lastImportAt = options.skipUnchanged ? sourceLastImportAt(db, importer.id) : undefined;
     const pathState = options.skipUnchanged ? await sourcePathState(discovery.paths, lastImportAt) : undefined;
     ensureSourceStateTable(db.db);
-    const signature = pathState?.signature;
+    // Include the path set so a copied archive cannot skip new files with old mtimes.
+    const pathSet = pathState && createHash("sha256").update(JSON.stringify(discovery.paths)).digest("hex");
+    const signature = pathState && `${pathSet}:${pathState.signature}`;
     const previousSignature = pathState === undefined ? undefined : getSourceState(db.db, importSignatureKey(importer.id));
     if (signature !== undefined && previousSignature === signature) {
       sources.push({
@@ -88,7 +90,8 @@ export async function importWithRegistry(
       continue;
     }
     let pathsToImport = discovery.paths;
-    if (signature !== undefined && previousSignature !== undefined && lastImportAt !== undefined) {
+    if (signature !== undefined && previousSignature !== undefined && lastImportAt !== undefined
+      && previousSignature.startsWith(`${pathSet}:`)) {
       pathsToImport = pathState!.changedPaths;
       if (pathsToImport.length === 0) {
         setSourceState(db.db, importSignatureKey(importer.id), signature);
@@ -113,7 +116,9 @@ export async function importWithRegistry(
       : singleBatch(importer, pathsToImport, importOptions);
 
     for await (const batch of batches) {
-      if (!importedAllPaths || batchIndex > 0) batch.scope = "partial";
+      // Reading all discovered paths does not establish ownership of the archive.
+      if (batch.scope !== "conversations" && (!importedAllPaths || batchIndex > 0)) batch.scope = "partial";
+      else batch.scope ??= "conversations";
       const result = db.importBatch(withSummarizedDiagnostics(batch));
       totals.conversations += result.conversations;
       totals.messages += result.messages;
@@ -127,6 +132,7 @@ export async function importWithRegistry(
       const emptyBatch: ImportBatchInput = {
         sourceId: importer.id,
         sourceLabel: importer.label,
+        scope: "partial",
         conversations: [],
         confidence: discovery.confidence,
         confidenceReason: discovery.confidenceReason
