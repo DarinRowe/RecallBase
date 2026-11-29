@@ -118,7 +118,8 @@ export class LocalDatabase {
 
   importBatch(batch: ImportBatchInput): ImportBatchResult {
     const importedAt = new Date().toISOString();
-    const fullSourceImport = batch.scope !== "partial";
+    const mergeMessages = batch.scope === "partial" || hasErrorDiagnostics(batch);
+    const fullSourceImport = !mergeMessages && (batch.scope ?? "full") === "full";
     const conversations = mergeBatchConversations(batch.conversations);
     const run = this.db.transaction(() => {
       let messageCount = 0;
@@ -141,15 +142,17 @@ export class LocalDatabase {
         conversation,
         id: this.resolveConversationId(conversation)
       }));
-      if (fullSourceImport && !hasErrorDiagnostics(batch)) {
+      if (fullSourceImport) {
         this.deleteSourceConversationsExcept(batch.sourceId, canonicalConversations.map((item) => item.id));
       }
 
       for (const item of canonicalConversations) {
         const conversationId = item.id;
-        const conversation = fullSourceImport
-          ? item.conversation
-          : this.mergeWithExistingConversation(item.conversation, conversationId);
+        const retainedRefs = new Set<string>();
+        const retainedMessageRefs = new Map<string, string>();
+        const conversation = mergeMessages
+          ? this.mergeWithExistingConversation(item.conversation, conversationId, retainedRefs, retainedMessageRefs)
+          : item.conversation;
         this.deleteDuplicateConversations(conversation, conversationId);
         const rawIds = new Map<string, string>();
 
@@ -199,7 +202,7 @@ export class LocalDatabase {
             conversation.startedAt,
             conversation.updatedAt,
             conversation.messages.length,
-            JSON.stringify([...new Set(rawIds.values())]),
+            JSON.stringify([...new Set([...retainedRefs, ...rawIds.values()])]),
             JSON.stringify(conversation.metadata ?? {})
           );
 
@@ -237,7 +240,7 @@ export class LocalDatabase {
               JSON.stringify(message.attachments ?? []),
               JSON.stringify(message.citations ?? []),
               JSON.stringify(message.media ?? []),
-              rawEvidenceId ?? null
+              rawEvidenceId ?? retainedMessageRefs.get(messageMergeKey(message)) ?? null
             );
           this.db
             .query(
@@ -737,17 +740,20 @@ export class LocalDatabase {
     this.db.query(`DELETE FROM conversations WHERE id IN (${placeholders})`).run(...deleteIds);
   }
 
-  private mergeWithExistingConversation(conversation: NormalizedConversationInput, conversationId: string): NormalizedConversationInput {
+  private mergeWithExistingConversation(conversation: NormalizedConversationInput, conversationId: string, retainedRefs: Set<string>, retainedMessageRefs: Map<string, string>): NormalizedConversationInput {
     if (!this.findExactConversationId(conversation)) return conversation;
     const existingIds = [conversationId, ...this.findExactDuplicateConversationIds(conversation, conversationId)];
     const placeholders = existingIds.map(() => "?").join(", ");
     const rows = this.db
-      .query(`SELECT started_at, updated_at FROM conversations WHERE id IN (${placeholders})`)
-      .all(...existingIds) as Array<{ started_at: string; updated_at: string }>;
+      .query(`SELECT started_at, updated_at, raw_evidence_refs_json FROM conversations WHERE id IN (${placeholders})`)
+      .all(...existingIds) as Array<{ started_at: string; updated_at: string; raw_evidence_refs_json: string }>;
+    for (const row of rows) {
+      for (const ref of parseJsonStringArray(row.raw_evidence_refs_json)) retainedRefs.add(ref);
+    }
     if (rows.length === 0) return conversation;
 
     const existingMessages = this.db
-      .query(`SELECT upstream_id, upstream_ids_json, role, created_at, updated_at, text, thinking, model_id, attachments_json, citations_json, media_json FROM messages WHERE conversation_id IN (${placeholders}) ORDER BY created_at, id`)
+      .query(`SELECT upstream_id, upstream_ids_json, role, created_at, updated_at, text, thinking, model_id, attachments_json, citations_json, media_json, raw_evidence_id FROM messages WHERE conversation_id IN (${placeholders}) ORDER BY created_at, id`)
       .all(...existingIds) as Array<{
         upstream_id: string | null;
         upstream_ids_json: string;
@@ -760,6 +766,7 @@ export class LocalDatabase {
         attachments_json: string;
         citations_json: string;
         media_json: string;
+        raw_evidence_id: string | null;
       }>;
     const startedAt = rows.reduce((earliest, row) => earlierIso(earliest, row.started_at), conversation.startedAt);
     const updatedAt = rows.reduce((latest, row) => laterIso(latest, row.updated_at), conversation.updatedAt);
@@ -787,6 +794,7 @@ export class LocalDatabase {
           if (citations.length > 0) input.citations = citations as NonNullable<NormalizedMessageInput["citations"]>;
           if (media.length > 0) input.media = media as NonNullable<NormalizedMessageInput["media"]>;
           if (message.upstream_id != null) input.upstreamId = message.upstream_id;
+          if (message.raw_evidence_id) retainedMessageRefs.set(messageMergeKey(input), message.raw_evidence_id);
           return input;
         }),
         conversation.messages

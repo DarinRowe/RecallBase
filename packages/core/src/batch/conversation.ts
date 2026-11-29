@@ -40,7 +40,8 @@ export interface NormalizedConversationInput {
 export interface ImportBatchInput {
   sourceId: string;
   sourceLabel: string;
-  scope?: "full" | "partial";
+  // A conversations snapshot replaces included conversations without reconciling the source.
+  scope?: "full" | "conversations" | "partial";
   conversations: NormalizedConversationInput[];
   diagnostics?: Diagnostic[];
   cursor?: string;

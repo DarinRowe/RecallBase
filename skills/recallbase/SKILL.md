@@ -12,6 +12,8 @@ Recover the smallest useful slice of local AI history, then answer the user's qu
 
 This workflow requires the local `rb` CLI on `PATH` and a RecallBase store populated from supported local sources, including Cursor Desktop and Agent CLI history. Core retrieval runs locally without login or network access.
 
+Local discovery preserves archived conversations outside the current scan.
+
 ## Retrieve
 
 1. Choose the narrowest entry point:
