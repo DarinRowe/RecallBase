@@ -225,3 +225,5 @@ See [docs/README.md](docs/README.md) for architecture notes, importer contracts,
 ## License
 
 RecallBase is released under the [MIT License](LICENSE).
+
+<!-- mcppedia-verify-eb9ad14640c7e1e4077343655e667b7d -->
