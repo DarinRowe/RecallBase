@@ -12,6 +12,7 @@ Use this as the first stop for CLI, local database, and agent integration work.
 - Cursor official interfaces and local import: `cli/cursor-import-research.md`
 - Grok official interfaces and local import: `cli/grok-import-research.md`
 - Pi official interfaces and local import: `cli/pi-import-research.md`
+- CI performance and cost tuning: `cli/ci-performance.md`
 - Release platforms: `release/platforms.md`
 
 ## Agents
