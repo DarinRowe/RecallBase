@@ -22,13 +22,16 @@ permissions:
   contents: read
 
 jobs:
-  build:
-    runs-on: macos-latest
+  prepare:
+    runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
       - run: bun run test
@@ -40,24 +43,14 @@ jobs:
           else
             echo "version=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
           fi
-      - run: bun run scripts/package-release.ts --version="${{ steps.version.outputs.version }}" --cli-targets=all
-      - run: bun run scripts/package-npm.ts --version="${{ steps.version.outputs.version }}" --targets=all
-      - run: bun run scripts/package-homebrew.ts --version="${{ steps.version.outputs.version }}" --repo="${{ github.repository }}"
+      - run: bun run scripts/package-npm.ts --version="${{ steps.version.outputs.version }}" --targets=all --meta-only
       - uses: actions/upload-artifact@v7
         with:
-          name: recallbase-release-assets
-          path: .artifacts/release/${{ steps.version.outputs.version }}/*
-      - uses: actions/upload-artifact@v7
-        with:
-          name: recallbase-npm-packages
+          name: recallbase-npm-meta
           path: .artifacts/npm/**/tarballs/*.tgz
-      - uses: actions/upload-artifact@v7
-        with:
-          name: recallbase-homebrew-cask
-          path: .artifacts/homebrew/Casks/recallbase.rb
 
-  verify-native-host:
-    needs: build
+  build-and-verify:
+    needs: prepare
     strategy:
       fail-fast: false
       matrix:
@@ -84,32 +77,36 @@ jobs:
             expected_arch: AMD64
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/download-artifact@v8
-        with:
-          name: recallbase-release-assets
-          path: release-assets
-      - uses: actions/download-artifact@v8
-        with:
-          name: recallbase-npm-packages
-          path: npm-packages
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
       - uses: actions/setup-node@v7
         with:
           node-version: "24"
-      - name: Verify archived native host on POSIX
+      - run: bun install --frozen-lockfile
+      - uses: actions/download-artifact@v8
+        with:
+          name: recallbase-npm-meta
+          path: npm-meta
+      - run: bun run scripts/package-release.ts --version="${{ needs.prepare.outputs.version }}" --cli-targets=host
+      - run: bun run scripts/package-npm.ts --version="${{ needs.prepare.outputs.version }}" --targets=host --platform-only
+      - name: Verify native AOT release and npm packages on POSIX
         if: runner.os != 'Windows'
         shell: bash
         env:
           RELEASE_TARGET: ${{ matrix.release_target }}
           NPM_SUFFIX: ${{ matrix.npm_suffix }}
-          VERSION: ${{ needs.build.outputs.version }}
+          VERSION: ${{ needs.prepare.outputs.version }}
           EXPECTED_ARCH: ${{ matrix.expected_arch }}
         run: |
           set -euo pipefail
           test "$(uname -m)" = "$EXPECTED_ARCH"
-          archive="release-assets/recallbase-${RELEASE_TARGET}-${VERSION}.tar.gz"
+          archive=".artifacts/release/${VERSION}/recallbase-${RELEASE_TARGET}-${VERSION}.tar.gz"
           test -f "$archive"
           mkdir extracted
           tar -xzf "$archive" -C extracted
+          if [ "$(uname -s)" = "Darwin" ]; then
+            codesign --verify --strict ./extracted/rb
+          fi
           export HOME="$RUNNER_TEMP/recallbase-native-host"
           export XDG_CONFIG_HOME="$HOME/.config"
           custom_profile="$RUNNER_TEMP/release-custom-${NPM_SUFFIX}"
@@ -119,13 +116,16 @@ jobs:
           ./extracted/rb --version
           ./extracted/rb extension install-host --chromium-user-data-dir "$custom_profile"
           ./extracted/rb extension verify-host
-          npm_archive=$(find npm-packages -type f -name "recallbase-*-${NPM_SUFFIX}.tgz" -print -quit)
-          meta_archive=$(find npm-packages -type f -name 'recallbase-*.tgz' \
+          npm_archive=$(find .artifacts/npm -type f -name "recallbase-*-${NPM_SUFFIX}.tgz" -print -quit)
+          meta_archive=$(find npm-meta -type f -name 'recallbase-*.tgz' \
             ! -name '*-darwin-*.tgz' ! -name '*-linux-*.tgz' ! -name '*-win32-*.tgz' -print -quit)
           test -n "$npm_archive"
           test -n "$meta_archive"
           mkdir npm-extracted
           tar -xzf "$npm_archive" -C npm-extracted
+          if [ "$(uname -s)" = "Darwin" ]; then
+            codesign --verify --strict ./npm-extracted/package/bin/rb
+          fi
           export HOME="$RUNNER_TEMP/recallbase-npm-native-host"
           export XDG_CONFIG_HOME="$HOME/.config"
           ./npm-extracted/package/bin/rb --version
@@ -137,17 +137,17 @@ jobs:
           node npm-shim/node_modules/recallbase/bin/recallbase.cjs --version
           node npm-shim/node_modules/recallbase/bin/recallbase.cjs extension install-host --chromium-user-data-dir "$custom_profile"
           node npm-shim/node_modules/recallbase/bin/recallbase.cjs extension verify-host
-      - name: Verify archived native host on Windows
+      - name: Verify native AOT release and npm packages on Windows
         if: runner.os == 'Windows'
         shell: pwsh
         env:
           RELEASE_TARGET: ${{ matrix.release_target }}
           NPM_SUFFIX: ${{ matrix.npm_suffix }}
-          VERSION: ${{ needs.build.outputs.version }}
+          VERSION: ${{ needs.prepare.outputs.version }}
           EXPECTED_ARCH: ${{ matrix.expected_arch }}
         run: |
           if ($env:PROCESSOR_ARCHITECTURE -ne $env:EXPECTED_ARCH) { throw "Unexpected runner architecture $env:PROCESSOR_ARCHITECTURE" }
-          $archive = "release-assets/recallbase-$env:RELEASE_TARGET-$env:VERSION.tar.gz"
+          $archive = ".artifacts\release\$env:VERSION\recallbase-$env:RELEASE_TARGET-$env:VERSION.tar.gz"
           if (-not (Test-Path $archive)) { throw "Missing $archive" }
           New-Item -ItemType Directory -Force extracted | Out-Null
           tar -xzf $archive -C extracted
@@ -160,8 +160,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & .\extracted\rb.exe extension verify-host
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $npmArchive = Get-ChildItem npm-packages -Recurse -File -Filter "recallbase-*-$env:NPM_SUFFIX.tgz" | Select-Object -First 1
-          $metaArchive = Get-ChildItem npm-packages -Recurse -File -Filter "recallbase-*.tgz" |
+          $npmArchive = Get-ChildItem .artifacts\npm -Recurse -File -Filter "recallbase-*-$env:NPM_SUFFIX.tgz" | Select-Object -First 1
+          $metaArchive = Get-ChildItem npm-meta -Recurse -File -Filter "recallbase-*.tgz" |
             Where-Object { $_.Name -notmatch '-(darwin|linux|win32)-' } |
             Select-Object -First 1
           if (-not $npmArchive) { throw "Missing npm package for $env:NPM_SUFFIX" }
@@ -188,9 +188,52 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node .\npm-shim\node_modules\recallbase\bin\recallbase.cjs extension verify-host
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: recallbase-target-release-${{ matrix.npm_suffix }}
+          path: .artifacts/release/${{ needs.prepare.outputs.version }}/recallbase-*.tar.gz
+      - uses: actions/upload-artifact@v7
+        with:
+          name: recallbase-target-npm-${{ matrix.npm_suffix }}
+          path: .artifacts/npm/**/tarballs/recallbase-*-${{ matrix.npm_suffix }}.tgz
+
+  assemble:
+    needs: [prepare, build-and-verify]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: recallbase-target-release-*
+          merge-multiple: true
+          path: prebuilt-release
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: recallbase-target-npm-*
+          merge-multiple: true
+          path: prebuilt-npm
+      - uses: actions/download-artifact@v8
+        with:
+          name: recallbase-npm-meta
+          path: prebuilt-npm
+      - run: bun run scripts/package-release.ts --version="${{ needs.prepare.outputs.version }}" --cli-targets=all --from-archives=prebuilt-release
+      - run: bun run scripts/package-homebrew.ts --version="${{ needs.prepare.outputs.version }}" --repo="${{ github.repository }}"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: recallbase-release-assets
+          path: .artifacts/release/${{ needs.prepare.outputs.version }}/*
+      - uses: actions/upload-artifact@v7
+        with:
+          name: recallbase-npm-packages
+          path: prebuilt-npm/**/*.tgz
+      - uses: actions/upload-artifact@v7
+        with:
+          name: recallbase-homebrew-cask
+          path: .artifacts/homebrew/Casks/recallbase.rb
 
   publish-release:
-    needs: [build, verify-native-host]
+    needs: [prepare, build-and-verify, assemble]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -202,7 +245,7 @@ jobs:
       - name: Publish GitHub release assets
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ needs.build.outputs.version }}
+          VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           if gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$VERSION" release-assets/* --clobber --repo "$GITHUB_REPOSITORY"
@@ -216,7 +259,7 @@ jobs:
           fi
 
   publish-npm:
-    needs: [build, verify-native-host]
+    needs: [prepare, build-and-verify, assemble]
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_npm }}
     runs-on: ubuntu-latest
     permissions:
@@ -256,7 +299,7 @@ jobs:
           npm publish "$meta_package" --access public
 
   update-homebrew:
-    needs: [build, verify-native-host, publish-release]
+    needs: [prepare, build-and-verify, assemble, publish-release]
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.homebrew_tap_repo != '' }}
     runs-on: ubuntu-latest
     steps:

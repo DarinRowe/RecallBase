@@ -2,9 +2,12 @@ import { chmod, copyFile, mkdir, readFile, rm, writeFile } from "node:fs/promise
 import { join } from "node:path";
 import { type CliTarget, resolveCliTargets } from "./package-release";
 
+type PackageNpmMode = "all" | "platform-only" | "meta-only";
+
 type PackageNpmOptions = {
   version?: string;
   targets: CliTarget[];
+  mode: PackageNpmMode;
 };
 
 type PackageNpmRuntime = {
@@ -19,11 +22,22 @@ const defaultRuntime: PackageNpmRuntime = {
 };
 
 export function parsePackageNpmOptions(args: string[]): PackageNpmOptions {
-  const options: PackageNpmOptions = { targets: ["host"] };
+  const options: PackageNpmOptions = { targets: ["host"], mode: "all" };
+  let sawPlatformOnly = false;
+  let sawMetaOnly = false;
   for (const arg of args) {
     if (arg.startsWith("--version=")) options.version = arg.slice("--version=".length);
     else if (arg.startsWith("--targets=")) options.targets = parseTargets(arg.slice("--targets=".length));
-    else throw new Error(`Unknown package-npm option: ${arg}`);
+    else if (arg === "--platform-only") {
+      sawPlatformOnly = true;
+      options.mode = "platform-only";
+    } else if (arg === "--meta-only") {
+      sawMetaOnly = true;
+      options.mode = "meta-only";
+    } else throw new Error(`Unknown package-npm option: ${arg}`);
+  }
+  if (sawPlatformOnly && sawMetaOnly) {
+    throw new Error("Cannot combine --platform-only and --meta-only.");
   }
   return options;
 }
@@ -44,27 +58,55 @@ export async function packageNpmRelease(
   await mkdir(packageRoot, { recursive: true });
   await mkdir(tarballRoot, { recursive: true });
 
-  for (const target of targets) {
-    const packageDir = join(packageRoot, platformPackageName(target.id));
-    const binaryPath = join(packageDir, "bin", target.binaryName);
-    await mkdir(join(packageDir, "bin"), { recursive: true });
-    await runCommand(
-      [
-        "bun",
-        "run",
-        "package:cli",
-        "--",
-        `--target=${target.bunTarget}`,
-        `--outdir=${join(packageDir, "bin")}`,
-        `--outfile=${binaryPath}`
-      ],
-      runtime.rootDir
-    );
-    await chmod(binaryPath, 0o755);
-    await writeJson(join(packageDir, "package.json"), {
+  if (options.mode !== "meta-only") {
+    for (const target of targets) {
+      const packageDir = join(packageRoot, platformPackageName(target.id));
+      const binaryPath = join(packageDir, "bin", target.binaryName);
+      await mkdir(join(packageDir, "bin"), { recursive: true });
+      await runCommand(
+        [
+          "bun",
+          "run",
+          "package:cli",
+          "--",
+          `--target=${target.bunTarget}`,
+          `--outdir=${join(packageDir, "bin")}`,
+          `--outfile=${binaryPath}`
+        ],
+        runtime.rootDir
+      );
+      await chmod(binaryPath, 0o755);
+      await writeJson(join(packageDir, "package.json"), {
+        name: "recallbase",
+        version: platformVersion(version, target.id),
+        description: `Native RecallBase CLI binary for ${target.id}.`,
+        license: "MIT",
+        author: "Darin Rowe",
+        homepage: "https://recallbase.net/desktop-cli/",
+        repository: {
+          type: "git",
+          url: "git+https://github.com/DarinRowe/RecallBase.git"
+        },
+        bugs: {
+          url: "https://github.com/DarinRowe/RecallBase/issues"
+        },
+        os: [target.id.split("-")[0]],
+        cpu: [target.id.split("-")[1]],
+        ...(target.libc ? { libc: [target.libc] } : {}),
+        files: ["bin"]
+      });
+      await copyFile(join(runtime.rootDir, "README.md"), join(packageDir, "README.md"));
+      await runCommand(["npm", "pack", packageDir, "--pack-destination", tarballRoot], runtime.rootDir);
+    }
+  }
+
+  if (options.mode !== "platform-only") {
+    const metaDir = join(packageRoot, "recallbase");
+    await mkdir(join(metaDir, "bin"), { recursive: true });
+    await writeJson(join(metaDir, "package.json"), {
       name: "recallbase",
-      version: platformVersion(version, target.id),
-      description: `Native RecallBase CLI binary for ${target.id}.`,
+      version,
+      description: "Local-first CLI for importing, searching, and exposing AI conversation history to local agents.",
       license: "MIT",
       author: "Darin Rowe",
       homepage: "https://recallbase.net/desktop-cli/",
@@ -75,46 +117,22 @@ export async function packageNpmRelease(
       bugs: {
         url: "https://github.com/DarinRowe/RecallBase/issues"
       },
-      os: [target.id.split("-")[0]],
-      cpu: [target.id.split("-")[1]],
-      ...(target.libc ? { libc: [target.libc] } : {}),
-      files: ["bin"]
+      keywords: ["recallbase", "cli", "mcp-server", "local-first", "ai-chat", "conversation-history", "coding-agent"],
+      engines: { node: ">=18" },
+      bin: {
+        rb: "bin/recallbase.cjs",
+        recallbase: "bin/recallbase.cjs"
+      },
+      files: ["bin", "README.md"],
+      optionalDependencies: Object.fromEntries(
+        targets.map((target) => [platformPackageName(target.id), `npm:recallbase@${platformVersion(version, target.id)}`])
+      )
     });
-    await copyFile(join(runtime.rootDir, "README.md"), join(packageDir, "README.md"));
-    await runCommand(["npm", "pack", packageDir, "--pack-destination", tarballRoot], runtime.rootDir);
+    await writeFile(join(metaDir, "bin", "recallbase.cjs"), npmShim(targets.map((target) => target.id)));
+    await chmod(join(metaDir, "bin", "recallbase.cjs"), 0o755);
+    await copyFile(join(runtime.rootDir, "README.md"), join(metaDir, "README.md"));
+    await runCommand(["npm", "pack", metaDir, "--pack-destination", tarballRoot], runtime.rootDir);
   }
-
-  const metaDir = join(packageRoot, "recallbase");
-  await mkdir(join(metaDir, "bin"), { recursive: true });
-  await writeJson(join(metaDir, "package.json"), {
-    name: "recallbase",
-    version,
-    description: "Local-first CLI for importing, searching, and exposing AI conversation history to local agents.",
-    license: "MIT",
-    author: "Darin Rowe",
-    homepage: "https://recallbase.net/desktop-cli/",
-    repository: {
-      type: "git",
-      url: "git+https://github.com/DarinRowe/RecallBase.git"
-    },
-    bugs: {
-      url: "https://github.com/DarinRowe/RecallBase/issues"
-    },
-    keywords: ["recallbase", "cli", "mcp-server", "local-first", "ai-chat", "conversation-history", "coding-agent"],
-    engines: { node: ">=18" },
-    bin: {
-      rb: "bin/recallbase.cjs",
-      recallbase: "bin/recallbase.cjs"
-    },
-    files: ["bin", "README.md"],
-    optionalDependencies: Object.fromEntries(
-      targets.map((target) => [platformPackageName(target.id), `npm:recallbase@${platformVersion(version, target.id)}`])
-    )
-  });
-  await writeFile(join(metaDir, "bin", "recallbase.cjs"), npmShim(targets.map((target) => target.id)));
-  await chmod(join(metaDir, "bin", "recallbase.cjs"), 0o755);
-  await copyFile(join(runtime.rootDir, "README.md"), join(metaDir, "README.md"));
-  await runCommand(["npm", "pack", metaDir, "--pack-destination", tarballRoot], runtime.rootDir);
 
   return outputRoot;
 }

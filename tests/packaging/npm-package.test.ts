@@ -71,4 +71,53 @@ describe("npm package artifacts", () => {
     const linux = JSON.parse(await readFile(join(output, "packages", "recallbase-linux-x64", "package.json"), "utf8"));
     expect(linux.libc).toEqual(["glibc"]);
   });
+
+  test("supports platform-only and meta-only packaging modes for native AOT matrix releases", async () => {
+    const rootDir = mkdtempSync(join(tmpdir(), "recallbase-npm-split-"));
+    const artifactsRoot = join(rootDir, ".artifacts", "npm");
+    await writeFile(join(rootDir, "package.json"), JSON.stringify({ version: "0.1.9" }));
+    await writeFile(join(rootDir, "README.md"), "# RecallBase\n");
+
+    const platformCommands: string[] = [];
+    const platformOutput = await packageNpmRelease(
+      parsePackageNpmOptions(["--targets=darwin-arm64", "--platform-only"]),
+      {
+        rootDir,
+        artifactsRoot,
+        run: async (command) => {
+          platformCommands.push(command.join(" "));
+          if (command[0] === "bun") {
+            const outfile = command.find((part) => part.startsWith("--outfile="))?.slice("--outfile=".length);
+            if (outfile) await writeFile(outfile, "native binary");
+          }
+        }
+      }
+    );
+    expect(platformCommands.filter((c) => c.startsWith("bun run package:cli"))).toHaveLength(1);
+    expect(platformCommands.filter((c) => c.startsWith("npm pack"))).toHaveLength(1);
+    expect(await Bun.file(join(platformOutput, "packages", "recallbase", "package.json")).exists()).toBe(false);
+
+    const metaCommands: string[] = [];
+    const metaOutput = await packageNpmRelease(
+      parsePackageNpmOptions(["--targets=darwin-arm64,linux-x64", "--meta-only"]),
+      {
+        rootDir,
+        artifactsRoot: join(rootDir, ".artifacts", "npm-meta"),
+        run: async (command) => {
+          metaCommands.push(command.join(" "));
+        }
+      }
+    );
+    expect(metaCommands.filter((c) => c.startsWith("bun run package:cli"))).toHaveLength(0);
+    expect(metaCommands.filter((c) => c.startsWith("npm pack"))).toHaveLength(1);
+    const meta = JSON.parse(await readFile(join(metaOutput, "packages", "recallbase", "package.json"), "utf8"));
+    expect(meta.optionalDependencies).toEqual({
+      "recallbase-darwin-arm64": "npm:recallbase@0.1.9-darwin-arm64",
+      "recallbase-linux-x64": "npm:recallbase@0.1.9-linux-x64"
+    });
+
+    expect(() => parsePackageNpmOptions(["--platform-only", "--meta-only"])).toThrow(
+      "Cannot combine --platform-only and --meta-only."
+    );
+  });
 });

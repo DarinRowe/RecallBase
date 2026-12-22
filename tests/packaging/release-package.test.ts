@@ -127,6 +127,61 @@ describe("release packaging metadata", () => {
     expect(await readFile(join(releaseDir, "release-notes.md"), "utf8")).toContain("rb extension install-host");
     expect(await readFile(join(releaseDir, "install-linux.sh"), "utf8")).toContain("echo install");
   });
+
+  test("assembles multi-target release assets from prebuilt native archives", async () => {
+    const rootDir = mkdtempSync(join(tmpdir(), "recallbase-release-assemble-"));
+    const artifactsRoot = join(rootDir, ".artifacts", "release");
+    const prebuiltDir = join(rootDir, "prebuilt");
+    await mkdir(join(rootDir, "scripts"), { recursive: true });
+    await mkdir(prebuiltDir, { recursive: true });
+    await writeFile(join(rootDir, "package.json"), JSON.stringify({ version: "0.1.9" }));
+    await writeFile(join(rootDir, "scripts", "install-linux.sh"), "#!/usr/bin/env bash\necho install\n");
+    await writeFile(join(rootDir, "CHANGELOG.md"), "# Changelog\n\n## [0.1.9] - 2026-12-21\n\n### Changed\n\n- AOT binaries.\n");
+    await writeFile(join(prebuiltDir, "recallbase-aarch64-apple-darwin-v0.1.9.tar.gz"), "arm64-archive");
+    await writeFile(join(prebuiltDir, "recallbase-x86_64-unknown-linux-gnu-v0.1.9.tar.gz"), "linux-archive");
+
+    let runCalls = 0;
+    const releaseDir = await packageRelease(
+      parsePackageReleaseOptions([
+        "--version=v0.1.9",
+        "--cli-targets=darwin-arm64,linux-x64",
+        `--from-archives=${prebuiltDir}`
+      ]),
+      {
+        rootDir,
+        artifactsRoot,
+        run: () => {
+          runCalls += 1;
+        }
+      }
+    );
+
+    expect(runCalls).toBe(0);
+    const manifest = JSON.parse(await readFile(join(releaseDir, "manifest.json"), "utf8"));
+    expect(manifest.artifacts.map((item: { name: string }) => item.name)).toEqual([
+      "recallbase-aarch64-apple-darwin-v0.1.9.tar.gz",
+      "recallbase-x86_64-unknown-linux-gnu-v0.1.9.tar.gz"
+    ]);
+    const checksums = await readFile(join(releaseDir, "checksums.sha256"), "utf8");
+    expect(checksums).toContain("recallbase-aarch64-apple-darwin-v0.1.9.tar.gz");
+    expect(checksums).toContain("recallbase-x86_64-unknown-linux-gnu-v0.1.9.tar.gz");
+  });
+
+  test("fails assembly when a requested prebuilt archive is missing", async () => {
+    const rootDir = mkdtempSync(join(tmpdir(), "recallbase-release-missing-"));
+    const prebuiltDir = join(rootDir, "prebuilt");
+    await mkdir(join(rootDir, "scripts"), { recursive: true });
+    await mkdir(prebuiltDir, { recursive: true });
+    await writeFile(join(rootDir, "package.json"), JSON.stringify({ version: "0.1.9" }));
+    await writeFile(join(rootDir, "scripts", "install-linux.sh"), "#!/usr/bin/env bash\n");
+
+    await expect(
+      packageRelease(
+        parsePackageReleaseOptions(["--test", "--cli-targets=darwin-arm64", `--from-archives=${prebuiltDir}`]),
+        { rootDir, artifactsRoot: join(rootDir, ".artifacts", "release") }
+      )
+    ).rejects.toThrow("Missing prebuilt release archive for darwin-arm64");
+  });
 });
 
 function readSingleFileTarGz(archive: Buffer): { name: string; mtime: number; payload: string } {

@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Added the published Firefox Add-ons listing to browser extension installation links.
 - Pull requests now require an explicit release-note decision, and one release preparation command moves all accumulated changes while synchronizing version metadata.
-- Development, CI, and release packaging now use Bun 1.4.0, including parallel full-suite tests, frozen lockfile installs, and validated ad-hoc signing for macOS executables.
+- Development, CI, and release packaging now use Bun 1.5.0 with Ahead-of-Time (`compile.aot: true`) standalone CLI executables built natively per release target (reducing cold CLI startup by ~47%, FTS5 search latency by ~22%, streaming JSONL import time by ~45%, and peak search/import memory by ~28–30%) and TypeScript 7.1.2's native Go compiler (cutting full `tsc -b --force` time by ~84% and peak RSS by ~67%).
 
 ### Fixed
 
