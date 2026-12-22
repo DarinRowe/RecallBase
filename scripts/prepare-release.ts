@@ -10,7 +10,6 @@ type PrepareReleaseOptions = {
 const versionJsonFiles = [
   "package.json",
   "apps/cli/package.json",
-  ".claude-plugin/plugin.json",
   "gemini-extension.json"
 ];
 

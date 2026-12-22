@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Switched project license from MIT to the source-available [MIT + NO CLAUDE License (`MITNC-1.0`, `LicenseRef-MITNC-1.0`)](LICENSE).
 
+### Removed
+
+- Removed the Claude Code plugin manifest (`.claude-plugin/plugin.json`) and its release/doc references.
+
 ## [0.1.9] - 2026-12-22
 
 ### Added
