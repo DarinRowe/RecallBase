@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Added local Google Antigravity history import (`antigravity`) covering CLI (`~/.gemini/antigravity-cli`), Desktop (`~/.gemini/antigravity`), and IDE (`~/.gemini/antigravity-ide`) transcripts with streaming JSONL parsing, subagent filtering, and read-only `conversation_summaries.db` metadata enrichment.
+
 ### Changed
 
 - Added the published Firefox Add-ons listing to browser extension installation links.
