@@ -1,7 +1,7 @@
 ---
 name: recallbase
 description: Recover evidence from local AI conversation history with RecallBase. Use for same-day work summaries, resuming prior sessions, or finding a past recommendation or decision and its source.
-license: MIT
+license: LicenseRef-MITNC-1.0
 metadata:
   author: Darin Rowe
 ---

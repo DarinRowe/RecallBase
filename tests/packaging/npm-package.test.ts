@@ -41,7 +41,7 @@ describe("npm package artifacts", () => {
     expect(meta.repository.url).toBe("git+https://github.com/DarinRowe/RecallBase.git");
     expect(meta).toMatchObject({
       version: "0.1.0",
-      license: "MIT",
+      license: "SEE LICENSE IN LICENSE",
       author: "Darin Rowe",
       homepage: "https://recallbase.net/desktop-cli/",
       bugs: { url: "https://github.com/DarinRowe/RecallBase/issues" }
@@ -63,7 +63,7 @@ describe("npm package artifacts", () => {
     expect(darwin.libc).toBeUndefined();
     expect(darwin.repository.url).toBe("git+https://github.com/DarinRowe/RecallBase.git");
     expect(darwin.homepage).toBe("https://recallbase.net/desktop-cli/");
-    expect(darwin.license).toBe("MIT");
+    expect(darwin.license).toBe("SEE LICENSE IN LICENSE");
     expect(await readFile(join(output, "packages", "recallbase-darwin-arm64", "README.md"), "utf8")).toBe(
       rootReadme
     );

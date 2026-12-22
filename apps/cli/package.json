@@ -1,7 +1,7 @@
 {
   "name": "recallbase",
   "version": "0.1.9",
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "type": "module",
   "bin": {
     "recallbase": "./src/cli.ts",
