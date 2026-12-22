@@ -3,11 +3,11 @@ facts:
   product_name: RecallBase
   canonical_url: https://github.com/DarinRowe/RecallBase
   product_type: GitHub repository
-  category: open-source local-first AI conversation history CLI and Agent Skill
+  category: source-available local-first AI conversation history CLI and Agent Skill
   tagline: Give any AI agent instant access to your conversation history—across agents and web AI, all stored locally.
-  license: MIT
+  license: LicenseRef-MITNC-1.0 (MIT + NO CLAUDE License)
   distribution: npm package, GitHub release binaries, and a repository-hosted Agent Skill
-  summary: RecallBase is an open-source, local-first CLI that brings conversation history from local AI agents and supported web AI tools into one searchable local index, accessible to AI agents through a built-in MCP server.
+  summary: RecallBase is a source-available, local-first CLI that brings conversation history from local AI agents and supported web AI tools into one searchable local index, accessible to AI agents through a built-in MCP server.
   agent_skill_name: recallbase
   agent_skill_url: https://github.com/DarinRowe/RecallBase/tree/main/skills/recallbase
   agent_skill_install: npx skills add DarinRowe/RecallBase --global

@@ -80,7 +80,7 @@ export async function packageNpmRelease(
         name: "recallbase",
         version: platformVersion(version, target.id),
         description: `Native RecallBase CLI binary for ${target.id}.`,
-        license: "MIT",
+        license: "SEE LICENSE IN LICENSE",
         author: "Darin Rowe",
         homepage: "https://recallbase.net/desktop-cli/",
         repository: {
@@ -107,7 +107,7 @@ export async function packageNpmRelease(
       name: "recallbase",
       version,
       description: "Local-first CLI for importing, searching, and exposing AI conversation history to local agents.",
-      license: "MIT",
+      license: "SEE LICENSE IN LICENSE",
       author: "Darin Rowe",
       homepage: "https://recallbase.net/desktop-cli/",
       repository: {

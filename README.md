@@ -7,7 +7,7 @@
 [![Microsoft Edge Add-ons](https://img.shields.io/badge/Edge-Add--ons-0078D7?logo=microsoftedge&logoColor=white)](https://microsoftedge.microsoft.com/addons/detail/ai-chat-exporter-archiv/gnlcemcmimkbgmnlclipknjjghllfdac)
 [![Firefox Add-ons](https://img.shields.io/badge/Firefox-Add--ons-FF7139?logo=firefoxbrowser&logoColor=white)](https://addons.mozilla.org/en-US/firefox/addon/recallbase/)
 [![CI](https://img.shields.io/github/actions/workflow/status/DarinRowe/RecallBase/ci.yml?label=CI)](https://github.com/DarinRowe/RecallBase/actions)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
 [![macOS · Linux · Windows](https://img.shields.io/badge/platform-macOS%20·%20Linux%20·%20Windows-blue)](https://recallbase.net/docs/install-cli/)
 
 [Product](https://recallbase.net/desktop-cli/) · [Install the CLI](https://recallbase.net/docs/install-cli/) · [Developer resources](https://recallbase.net/developers/) · [Contributing](CONTRIBUTING.md)
@@ -225,6 +225,6 @@ See [docs/README.md](docs/README.md) for architecture notes, importer contracts,
 
 ## License
 
-RecallBase is released under the [MIT License](LICENSE).
+RecallBase is released under the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE) (`LicenseRef-MITNC-1.0`) — source-available, MIT-style permissive terms for everyone except Anthropic, PBC.
 
 <!-- mcppedia-verify-eb9ad14640c7e1e4077343655e667b7d -->
