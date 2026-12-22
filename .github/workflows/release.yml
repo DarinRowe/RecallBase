@@ -6,6 +6,10 @@ on:
       version:
         description: "Release version, for example v1.2.3"
         required: true
+      dry_run:
+        description: "Build and verify all 5 platforms without publishing"
+        type: boolean
+        default: false
       publish_npm:
         description: "Publish npm packages with npm Trusted Publishing"
         type: boolean
@@ -24,17 +28,22 @@ permissions:
 jobs:
   prepare:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: oven-sh/setup-bun@v2
-      - uses: actions/setup-node@v7
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: "24"
-      - run: bun install --frozen-lockfile
-      - run: bun run typecheck
-      - run: bun run test
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      - name: Run typecheck, skill check, and tests
+        run: bun run check
       - name: Resolve version
         id: version
         run: |
@@ -43,14 +52,17 @@ jobs:
           else
             echo "version=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
           fi
-      - run: bun run scripts/package-npm.ts --version="${{ steps.version.outputs.version }}" --targets=all --meta-only
-      - uses: actions/upload-artifact@v7
+      - name: Package npm shim
+        run: bun run scripts/package-npm.ts --version="${{ steps.version.outputs.version }}" --targets=all --meta-only
+      - name: Upload npm shim artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: recallbase-npm-meta
           path: .artifacts/npm/**/tarballs/*.tgz
 
   build-and-verify:
     needs: prepare
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -77,18 +89,33 @@ jobs:
             expected_arch: AMD64
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: oven-sh/setup-bun@v2
-      - uses: actions/setup-node@v7
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: "24"
-      - run: bun install --frozen-lockfile
-      - uses: actions/download-artifact@v8
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      - name: Download npm shim artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: recallbase-npm-meta
           path: npm-meta
-      - run: bun run scripts/package-release.ts --version="${{ needs.prepare.outputs.version }}" --cli-targets=host
-      - run: bun run scripts/package-npm.ts --version="${{ needs.prepare.outputs.version }}" --targets=host --platform-only
+      - name: Run POSIX packaging tests
+        if: runner.os != 'Windows'
+        run: bun test tests/packaging
+      - name: Run Windows native-host and npm packaging tests
+        if: runner.os == 'Windows'
+        run: |
+          bun test apps/cli/tests/extension-install.test.ts --test-name-pattern "compiled Bun builds|Windows"
+          bun test tests/packaging/npm-package.test.ts
+      - name: Build native AOT release archive
+        run: bun run scripts/package-release.ts --version="${{ needs.prepare.outputs.version }}" --cli-targets=host
+      - name: Build native AOT npm platform package
+        run: bun run scripts/package-npm.ts --version="${{ needs.prepare.outputs.version }}" --targets=host --platform-only
       - name: Verify native AOT release and npm packages on POSIX
         if: runner.os != 'Windows'
         shell: bash
@@ -113,9 +140,38 @@ jobs:
           mkdir -p "$custom_profile/Default"
           printf '{}\n' > "$custom_profile/Local State"
           printf '{}\n' > "$custom_profile/Default/Preferences"
+          if [ "$(uname -s)" = "Darwin" ]; then
+            app="$HOME/Applications/ExampleBrowser.app"
+            profile="$HOME/Library/Application Support/ExampleBrowser/User Data"
+            mkdir -p "$app/Contents" "$profile/Default/Extensions"
+            /usr/libexec/PlistBuddy \
+              -c "Add :CFBundleName string ExampleBrowser" \
+              -c "Add :CFBundleIdentifier string net.example.browser" \
+              -c "Add :CFBundleURLTypes array" \
+              -c "Add :CFBundleURLTypes:0 dict" \
+              -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes array" \
+              -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes:0 string http" \
+              -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes:1 string https" \
+              "$app/Contents/Info.plist"
+            printf '{}\n' > "$profile/Local State"
+            printf '{}\n' > "$profile/Default/Preferences"
+          else
+            mkdir -p "$XDG_CONFIG_HOME/ExampleBrowser/Default/Extensions"
+            printf '{}\n' > "$XDG_CONFIG_HOME/ExampleBrowser/Local State"
+            printf '{}\n' > "$XDG_CONFIG_HOME/ExampleBrowser/Default/Preferences"
+          fi
           ./extracted/rb --version
           ./extracted/rb extension install-host --chromium-user-data-dir "$custom_profile"
           ./extracted/rb extension verify-host
+          if [ "$(uname -s)" = "Darwin" ]; then
+            test -f "$HOME/Library/Application Support/Google/ChromeForTesting/NativeMessagingHosts/ai.recallbase.extension_host.json"
+            test -f "$HOME/Library/Application Support/Chromium/NativeMessagingHosts/ai.recallbase.extension_host.json"
+            test -f "$HOME/Library/Application Support/ExampleBrowser/User Data/NativeMessagingHosts/ai.recallbase.extension_host.json"
+          else
+            test -f "$XDG_CONFIG_HOME/chromium/NativeMessagingHosts/ai.recallbase.extension_host.json"
+            test -f "$XDG_CONFIG_HOME/ExampleBrowser/NativeMessagingHosts/ai.recallbase.extension_host.json"
+          fi
+          test -f "$custom_profile/NativeMessagingHosts/ai.recallbase.extension_host.json"
           npm_archive=$(find .artifacts/npm -type f -name "recallbase-*-${NPM_SUFFIX}.tgz" -print -quit)
           meta_archive=$(find npm-meta -type f -name 'recallbase-*.tgz' \
             ! -name '*-darwin-*.tgz' ! -name '*-linux-*.tgz' ! -name '*-win32-*.tgz' -print -quit)
@@ -151,14 +207,21 @@ jobs:
           if (-not (Test-Path $archive)) { throw "Missing $archive" }
           New-Item -ItemType Directory -Force extracted | Out-Null
           tar -xzf $archive -C extracted
+          reg add "HKCU\Software\ExampleBrowser\Browser\NativeMessagingHosts\existing_host" /ve /t REG_SZ /d "$env:RUNNER_TEMP\existing-host.json" /f
           $env:USERPROFILE = Join-Path $env:RUNNER_TEMP "recallbase-native-host"
           $env:LOCALAPPDATA = Join-Path $env:USERPROFILE "AppData\Local"
+          New-Item -ItemType Directory -Force $env:LOCALAPPDATA | Out-Null
           $releaseRegistryRoot = "HKCU\Software\RecallBaseReleaseFixture\Archive\NativeMessagingHosts"
-          & .\extracted\rb.exe --version
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $versionOutput = & .\extracted\rb.exe --version 2>&1
+          $versionOutput | ForEach-Object { Write-Output $_ }
+          if (-not ($versionOutput -match '^recallbase ')) { throw "Compiled Windows CLI did not enter normal command mode." }
           & .\extracted\rb.exe extension install-host --chromium-registry-root $releaseRegistryRoot
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & .\extracted\rb.exe extension verify-host
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          reg query "$releaseRegistryRoot\ai.recallbase.extension_host" /ve
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          reg query "HKCU\Software\ExampleBrowser\Browser\NativeMessagingHosts\ai.recallbase.extension_host" /ve
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $npmArchive = Get-ChildItem .artifacts\npm -Recurse -File -Filter "recallbase-*-$env:NPM_SUFFIX.tgz" | Select-Object -First 1
           $metaArchive = Get-ChildItem npm-meta -Recurse -File -Filter "recallbase-*.tgz" |
@@ -188,11 +251,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node .\npm-shim\node_modules\recallbase\bin\recallbase.cjs extension verify-host
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - uses: actions/upload-artifact@v7
+      - name: Upload target release archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: recallbase-target-release-${{ matrix.npm_suffix }}
           path: .artifacts/release/${{ needs.prepare.outputs.version }}/recallbase-*.tar.gz
-      - uses: actions/upload-artifact@v7
+      - name: Upload target npm package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: recallbase-target-npm-${{ matrix.npm_suffix }}
           path: .artifacts/npm/**/tarballs/recallbase-*-${{ matrix.npm_suffix }}.tgz
@@ -200,45 +265,59 @@ jobs:
   assemble:
     needs: [prepare, build-and-verify]
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
-      - uses: oven-sh/setup-bun@v2
-      - uses: actions/download-artifact@v8
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+      - name: Download target release archives
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: recallbase-target-release-*
           merge-multiple: true
           path: prebuilt-release
-      - uses: actions/download-artifact@v8
+      - name: Download target npm packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: recallbase-target-npm-*
           merge-multiple: true
           path: prebuilt-npm
-      - uses: actions/download-artifact@v8
+      - name: Download npm shim artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: recallbase-npm-meta
           path: prebuilt-npm
-      - run: bun run scripts/package-release.ts --version="${{ needs.prepare.outputs.version }}" --cli-targets=all --from-archives=prebuilt-release
-      - run: bun run scripts/package-homebrew.ts --version="${{ needs.prepare.outputs.version }}" --repo="${{ github.repository }}"
-      - uses: actions/upload-artifact@v7
+      - name: Assemble unified release assets
+        run: bun run scripts/package-release.ts --version="${{ needs.prepare.outputs.version }}" --cli-targets=all --from-archives=prebuilt-release
+      - name: Generate Homebrew cask
+        run: bun run scripts/package-homebrew.ts --version="${{ needs.prepare.outputs.version }}" --repo="${{ github.repository }}"
+      - name: Upload assembled release assets
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: recallbase-release-assets
           path: .artifacts/release/${{ needs.prepare.outputs.version }}/*
-      - uses: actions/upload-artifact@v7
+      - name: Upload assembled npm packages
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: recallbase-npm-packages
           path: prebuilt-npm/**/*.tgz
-      - uses: actions/upload-artifact@v7
+      - name: Upload Homebrew cask
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: recallbase-homebrew-cask
           path: .artifacts/homebrew/Casks/recallbase.rb
 
   publish-release:
     needs: [prepare, build-and-verify, assemble]
+    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.dry_run }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v8
+      - name: Download assembled release assets
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: recallbase-release-assets
           path: release-assets
@@ -260,18 +339,22 @@ jobs:
 
   publish-npm:
     needs: [prepare, build-and-verify, assemble]
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_npm }}
+    if: ${{ github.event_name == 'workflow_dispatch' && !inputs.dry_run && inputs.publish_npm }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: "24"
           registry-url: "https://registry.npmjs.org"
-      - uses: actions/download-artifact@v8
+      - name: Download assembled npm packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: recallbase-npm-packages
           path: npm-packages
@@ -300,10 +383,12 @@ jobs:
 
   update-homebrew:
     needs: [prepare, build-and-verify, assemble, publish-release]
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.homebrew_tap_repo != '' }}
+    if: ${{ github.event_name == 'workflow_dispatch' && !inputs.dry_run && inputs.homebrew_tap_repo != '' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/download-artifact@v8
+      - name: Download Homebrew cask
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: recallbase-homebrew-cask
           path: homebrew

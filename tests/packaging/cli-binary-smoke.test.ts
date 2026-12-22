@@ -10,7 +10,10 @@ import {
 } from "../../scripts/package-cli";
 
 describe("CLI packaging smoke", () => {
-  test("package script produces a CLI binary that starts", async () => {
+  let defaultBinaryPath: string | undefined;
+
+  async function ensureDefaultBinary(): Promise<string> {
+    if (defaultBinaryPath && existsSync(defaultBinaryPath)) return defaultBinaryPath;
     const packageRun = Bun.spawn(["bun", "run", "scripts/package-cli.ts"], {
       cwd: process.cwd(),
       stdout: "pipe",
@@ -18,9 +21,14 @@ describe("CLI packaging smoke", () => {
     });
     const packageExit = await packageRun.exited;
     const binaryPath = (await new Response(packageRun.stdout).text()).trim().split("\n").at(-1) ?? "";
-
     expect(packageExit).toBe(0);
     expect(existsSync(binaryPath)).toBe(true);
+    defaultBinaryPath = binaryPath;
+    return binaryPath;
+  }
+
+  test("package script produces a CLI binary that starts", async () => {
+    const binaryPath = await ensureDefaultBinary();
 
     if (process.platform === "darwin") {
       const verify = Bun.spawnSync(["codesign", "--verify", "--strict", binaryPath], {
@@ -49,21 +57,14 @@ describe("CLI packaging smoke", () => {
   });
 
   test("compiled CLI ignores project-local Bun configuration", async () => {
+    const binaryPath = await ensureDefaultBinary();
     const root = mkdtempSync(join(tmpdir(), "recallbase-cli-config-"));
-    const outfile = join(root, "bin", process.platform === "win32" ? "rb.exe" : "rb");
     await Bun.write(join(root, ".env"), "RECALLBASE_DB=.\n");
     await Bun.write(join(root, "bunfig.toml"), "this is not valid TOML\n");
 
-    const packageRun = Bun.spawn(["bun", "run", "scripts/package-cli.ts", `--outfile=${outfile}`], {
-      cwd: process.cwd(),
-      stdout: "pipe",
-      stderr: "pipe"
-    });
-    expect(await packageRun.exited).toBe(0);
-
     const env = { ...process.env, HOME: root, USERPROFILE: root };
     delete env.RECALLBASE_DB;
-    const sourcesRun = Bun.spawn([outfile, "sources", "--json"], {
+    const sourcesRun = Bun.spawn([binaryPath, "sources", "--json"], {
       cwd: root,
       env,
       stdout: "pipe",
@@ -75,7 +76,7 @@ describe("CLI packaging smoke", () => {
 
     const explicitDb = join(root, "explicit", "recallbase.sqlite");
     env.RECALLBASE_DB = explicitDb;
-    const explicitEnvRun = Bun.spawn([outfile, "sources", "--json"], {
+    const explicitEnvRun = Bun.spawn([binaryPath, "sources", "--json"], {
       cwd: root,
       env,
       stdout: "pipe",
