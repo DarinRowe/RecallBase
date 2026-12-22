@@ -24,7 +24,7 @@ Measured with `ci-timing.ts` against `DarinRowe/RecallBase` (public repository; 
    - Merged `test` + `linux-native-host` into one `ubuntu-latest` job running the unified local entrypoint `bun run check`, `bun run package:cli`, and compiled Linux native-host verification.
    - All third-party Actions pinned to commit SHAs; explicit `timeout-minutes` on every job.
 2. **Multi-OS verification consolidated in `.github/workflows/release.yml`**:
-   - Folded macOS/Windows/Linux packaging tests and browser-discovery native-host checks from `ci.yml` and `release-smoke.yml` into `release.yml`'s 5-platform native AOT matrix (`ubuntu-24.04`, `ubuntu-24.04-arm`, `macos-15-intel`, `macos-14`, `windows-latest`).
+   - Folded macOS/Windows/Linux packaging tests and browser-discovery native-host checks from `ci.yml` and `release-smoke.yml` into `release.yml`'s 5-platform native AOT matrix (`ubuntu-24.04`, `ubuntu-24.04-arm`, `macos-15-intel`, `macos-15`, `windows-latest`).
    - Added `dry_run` input to `workflow_dispatch` so all 5 platforms can be verified on demand without publishing.
    - Removed redundant `.github/workflows/release-smoke.yml`.
 3. **Lightweight Release Note check (`.github/workflows/release-note.yml`)**:

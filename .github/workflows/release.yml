@@ -79,7 +79,7 @@ jobs:
             release_target: x86_64-apple-darwin
             npm_suffix: darwin-x64
             expected_arch: x86_64
-          - os: macos-14
+          - os: macos-15
             release_target: aarch64-apple-darwin
             npm_suffix: darwin-arm64
             expected_arch: arm64
