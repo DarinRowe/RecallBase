@@ -15,6 +15,7 @@ describe("importer registry", () => {
       "codex",
       "claude-code",
       "claude-web",
+      "antigravity",
       "copilot",
       "cursor",
       "grok-build",
@@ -37,11 +38,11 @@ describe("importer registry", () => {
         }
       });
 
-      expect(result.sources.map((source) => source.source.id)).toEqual(["codex", "claude-code", "claude-web", "copilot", "cursor", "grok-build", "kimi-code", "opencode", "pi"]);
-      expect(result.totals.conversations).toBe(10);
+      expect(result.sources.map((source) => source.source.id)).toEqual(["codex", "claude-code", "claude-web", "antigravity", "copilot", "cursor", "grok-build", "kimi-code", "opencode", "pi"]);
+      expect(result.totals.conversations).toBe(11);
       expect(result.totals.rawEvidence).toBe(0);
       expect(progress.some((message) => message.includes("Importing Codex"))).toBe(true);
-      expect(db.sources().map((source) => source.id)).toEqual(["claude-code", "claude-web", "codex", "copilot", "cursor", "grok-build", "kimi-code", "opencode", "pi"]);
+      expect(db.sources().map((source) => source.id)).toEqual(["antigravity", "claude-code", "claude-web", "codex", "copilot", "cursor", "grok-build", "kimi-code", "opencode", "pi"]);
       expect(db.search("RecallBase").length).toBeGreaterThan(0);
     } finally {
       await rm(dir, { recursive: true, force: true });

@@ -1,5 +1,6 @@
 import type { ImportResult } from "@recallbase/contracts";
 import type { LocalDatabase } from "@recallbase/core";
+import { createAntigravityImporter } from "./antigravity/importer";
 import { createClaudeCodeImporter } from "./claude-code/importer";
 import { createClaudeWebImporter } from "./claude-web/importer";
 import { createCodexImporter } from "./codex/importer";
@@ -17,6 +18,7 @@ export type {
   SourceDiscoveryResult,
   SourceImporter
 } from "./common/importer";
+export { createAntigravityImporter } from "./antigravity/importer";
 export { createClaudeCodeImporter } from "./claude-code/importer";
 export { createClaudeWebImporter } from "./claude-web/importer";
 export { createCodexImporter } from "./codex/importer";
@@ -32,6 +34,7 @@ export function getDefaultImporters(): SourceImporter[] {
     createCodexImporter(),
     createClaudeCodeImporter(),
     createClaudeWebImporter(),
+    createAntigravityImporter(),
     createCopilotImporter(),
     createCursorImporter(),
     createGrokBuildImporter(),

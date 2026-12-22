@@ -6,7 +6,7 @@ The local CLI imports, searches, opens, backs up, and exposes RecallBase data to
 
 - Entry point: `apps/cli/src/cli.ts`
 - Commands: `apps/cli/src/commands/*`
-- Local importers: Codex CLI and Codex in the ChatGPT desktop app, Claude Code, Claude Web exports, Cursor Desktop and Agent CLI, GitHub Copilot, Grok Build, Kimi Code, OpenCode, and Pi under `packages/importers/src/*`
+- Local importers: Antigravity (CLI, Desktop, IDE), Codex CLI and Codex in the ChatGPT desktop app, Claude Code, Claude Web exports, Cursor Desktop and Agent CLI, GitHub Copilot, Grok Build, Kimi Code, OpenCode, and Pi under `packages/importers/src/*`
 - Native browser bridge: `apps/cli/src/commands/extension-host.ts`
 - Native host install/verify: `apps/cli/src/commands/extension-install.ts`
 - MCP server: `apps/cli/src/mcp/*`
@@ -28,6 +28,12 @@ Unknown Chromium forks can be registered once with `rb extension install-host --
 Search preserves Unicode text and uses the existing FTS ranking first. When token matching does not fill the requested result set, RecallBase performs a bounded substring pass with the same source and date constraints. This keeps common searches fast while supporting writing systems without whitespace-delimited words and partial terms without a language-specific tokenizer or external dependency.
 
 Search normalizes result limits to 10 by default and 50 at most for both CLI and MCP callers. Each result's `matchedMessageId` can be passed to `open` with a context radius from 0 to 5. A message-scoped open returns only that evidence window while preserving the conversation's full `messageCount`; an unscoped open remains unchanged.
+
+## Antigravity Import Boundary
+
+The `antigravity` source covers Google Antigravity CLI (`~/.gemini/antigravity-cli`), Antigravity 2.0 desktop app (`~/.gemini/antigravity`), and Antigravity IDE (`~/.gemini/antigravity-ide`) through one adapter, with optional `$ANTIGRAVITY_HOME` and `--root` overrides. RecallBase reads `brain/<conversation-id>/.system_generated/logs/transcript_full.jsonl` (falling back to `transcript.jsonl`) and optionally enriches titles, workspace directories, archive flags, and subagent filtering from read-only `conversation_summaries.db`.
+
+RecallBase imports user-visible `USER_INPUT` prompts (stripping Antigravity's `<USER_REQUEST>`, `<ADDITIONAL_METADATA>`, and `<USER_SETTINGS_CHANGE>` framing and turning attachments into `[image]`/`[audio]`/`[video]`/`[file]` placeholders) and `PLANNER_RESPONSE` text with model identifiers. Subagent conversations, private thinking, tool calls and outputs, system injections, compaction checkpoints, error records, and raw attachment paths are excluded. Each conversation streams in its own database batch, tolerates incomplete trailing writes, and degrades gracefully if `conversation_summaries.db` is absent or unreadable.
 
 ## Codex Import Boundary
 

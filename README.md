@@ -160,6 +160,7 @@ npx skills update recallbase --global
 | ------------------------------- | ------------ |
 | OpenAI Codex CLI + ChatGPT app | ✅ Core      |
 | Claude Code                     | ✅ Core      |
+| Antigravity (CLI, App, IDE)     | ✅ Supported |
 | Cursor Desktop + Agent CLI      | ✅ Supported |
 | GitHub Copilot                  | ✅ Supported |
 | Grok Build                      | ✅ Supported |
