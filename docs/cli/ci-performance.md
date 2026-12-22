@@ -32,6 +32,21 @@ Measured with `ci-timing.ts` against `DarinRowe/RecallBase` (public repository; 
 4. **Unified local verification (`bun run check`)**:
    - Runs `bun run typecheck && bun run package:agent-skill:check && bun run test` (~2.1s on macOS arm64).
 
+## Before / After Measured Comparison
+
+Measured via `ci-timing.ts` (baseline `n = 49` completed runs across 40 `CI` / 8 `Release Note` / 1 `Release`; after `n = 4` `CI` runs: full PR `#29`, `main` push `3639145`, `workflow_dispatch`, and docs-only PR `#30`; small post-change sample shows direction).
+
+| Metric | Before (`n = 49` / `CI n = 40`) | After (`CI n = 4`) | Delta |
+| --- | ---: | ---: | ---: |
+| `CI` wall median / p90 / max (s) | 31 / 42.2 / 322 | **26.5 / 34.9 / 37** | **-14.5% / -17.3% / -88.5%** |
+| `CI` job execution time — full (s) | 28 median / 45 max (`windows-native-host`) | **14–22** (`ci`, single Linux job) | **-21% to -51%** |
+| `CI` job execution / wall — docs-only PR (s) | 28 / 31 (ran all 4 OS jobs) | **2 / 11** (`mode=docs`) | **-93% exec / -65% wall** |
+| `push` to `main` wall time (s) | 30 median (plus 15m+ macOS queue timeout) | **23** (single full Linux job) | **-23.3% (zero macOS queue risk)** |
+| Jobs spawned per PR push (CI + Release Note) | **9** (double-triggered 2×4 CI + 1 Release Note) | **2** (1 `ci` + 1 `release-note` on `ubuntu-slim`) | **-77.8%** |
+| Equivalent billed minutes / PR push (if private) | 9 min (5 min single-triggered) | **2 min** | **-77.8%** (-60% vs single) |
+| Equivalent USD / PR push (2026-11-14 SKU rates) | $0.174 ($0.090 single-triggered) | **$0.008** (`$0.006` + `$0.002`) | **-95.4%** (-91.1% vs single) |
+| Re-run rate (%) | 0% | 0% | 0% |
+
 ## Platform Coverage Policy & Local Fallback
 
 - **Everyday PR / `main` CI**: Linux (`ubuntu-latest`) — full typecheck, agent-skill distribution check, 207 tests (including packaging and perf), AOT CLI compile, and Linux native-host install/verify.
