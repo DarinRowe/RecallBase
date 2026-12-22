@@ -11,7 +11,7 @@
     },
     "apps/cli": {
       "name": "recallbase",
-      "version": "0.1.8",
+      "version": "0.1.9",
       "bin": {
         "recallbase": "./src/cli.ts",
         "rb": "./src/cli.ts",
