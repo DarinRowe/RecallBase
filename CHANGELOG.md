@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.9] - 2026-12-22
+
 ### Added
 
 - Added local Google Antigravity history import (`antigravity`) covering CLI (`~/.gemini/antigravity-cli`), Desktop (`~/.gemini/antigravity`), and IDE (`~/.gemini/antigravity-ide`) transcripts with streaming JSONL parsing, subagent filtering, and read-only `conversation_summaries.db` metadata enrichment.
@@ -110,7 +112,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - MCP server exposing `today`, `search`, `open`, and `sources` tools.
 - Browser extension native messaging host support.
 
-[Unreleased]: https://github.com/DarinRowe/RecallBase/compare/v0.1.8...HEAD
+[Unreleased]: https://github.com/DarinRowe/RecallBase/compare/v0.1.9...HEAD
+[0.1.9]: https://github.com/DarinRowe/RecallBase/compare/v0.1.8...v0.1.9
 [0.1.8]: https://github.com/DarinRowe/RecallBase/compare/v0.1.7...v0.1.8
 [0.1.7]: https://github.com/DarinRowe/RecallBase/compare/v0.1.6...v0.1.7
 [0.1.6]: https://github.com/DarinRowe/RecallBase/compare/v0.1.5...v0.1.6
