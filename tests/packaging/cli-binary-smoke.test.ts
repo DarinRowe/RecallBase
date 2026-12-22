@@ -3,6 +3,11 @@ import { existsSync } from "node:fs";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import {
+  assertSupportedCompileTarget,
+  hostBunTarget,
+  parsePackageCliOptions
+} from "../../scripts/package-cli";
 
 describe("CLI packaging smoke", () => {
   test("package script produces a CLI binary that starts", async () => {
@@ -78,5 +83,20 @@ describe("CLI packaging smoke", () => {
     });
     expect(await explicitEnvRun.exited).toBe(0);
     expect(existsSync(explicitDb)).toBe(true);
+  });
+
+  test("AOT packaging defaults to enabled and rejects non-host cross targets without --no-aot", () => {
+    const defaultOptions = parsePackageCliOptions([]);
+    expect(defaultOptions.aot).toBe(true);
+
+    const noAotOptions = parsePackageCliOptions(["--no-aot", "--target=bun-linux-x64"]);
+    expect(noAotOptions.aot).toBe(false);
+    expect(() => assertSupportedCompileTarget(noAotOptions, "bun-darwin-arm64")).not.toThrow();
+
+    expect(() => assertSupportedCompileTarget({ aot: true, target: "bun-darwin-arm64" }, "bun-darwin-arm64")).not.toThrow();
+    expect(() => assertSupportedCompileTarget({ aot: true, target: "bun-linux-x64" }, "bun-darwin-arm64"))
+      .toThrow("Bun 1.5 AOT compilation only builds for the host target");
+    expect(hostBunTarget("darwin", "arm64")).toBe("bun-darwin-arm64");
+    expect(hostBunTarget("win32", "x64")).toBe("bun-windows-x64");
   });
 });

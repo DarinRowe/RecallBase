@@ -10,6 +10,7 @@ export type PackageReleaseOptions = {
   channel: ReleaseChannel;
   version?: string;
   cliTargets: CliTarget[];
+  fromArchivesDir?: string;
 };
 
 export type CliTarget = "host" | "all" | TargetId;
@@ -59,6 +60,7 @@ export function parsePackageReleaseOptions(args: string[]): PackageReleaseOption
     else if (arg === "--channel=stable") options.channel = "stable";
     else if (arg.startsWith("--version=")) options.version = arg.slice("--version=".length);
     else if (arg.startsWith("--cli-targets=")) options.cliTargets = parseCliTargets(arg.slice("--cli-targets=".length));
+    else if (arg.startsWith("--from-archives=")) options.fromArchivesDir = arg.slice("--from-archives=".length);
     else throw new Error(`Unknown package-release option: ${arg}`);
   }
   return options;
@@ -115,23 +117,33 @@ export async function packageRelease(
     const manifest = [];
 
     for (const target of cliTargets) {
-      const targetBuildDir = join(cliBuildDir, target.id);
-      const cliBinaryPath = join(targetBuildDir, target.binaryName);
-      await runCommand(
-        [
-          "bun",
-          "run",
-          "package:cli",
-          "--",
-          `--target=${target.bunTarget}`,
-          `--outdir=${targetBuildDir}`,
-          `--outfile=${cliBinaryPath}`
-        ],
-        rootDir
-      );
       const cliName = cliArtifactName(target, version);
       const cliArchivePath = join(releaseDir, cliName);
-      await writeTarGz(cliBinaryPath, cliArchivePath, target.binaryName);
+      if (options.fromArchivesDir) {
+        const prebuiltArchive = join(options.fromArchivesDir, cliName);
+        try {
+          await stat(prebuiltArchive);
+        } catch {
+          throw new Error(`Missing prebuilt release archive for ${target.id}: ${prebuiltArchive}`);
+        }
+        await copyFile(prebuiltArchive, cliArchivePath);
+      } else {
+        const targetBuildDir = join(cliBuildDir, target.id);
+        const cliBinaryPath = join(targetBuildDir, target.binaryName);
+        await runCommand(
+          [
+            "bun",
+            "run",
+            "package:cli",
+            "--",
+            `--target=${target.bunTarget}`,
+            `--outdir=${targetBuildDir}`,
+            `--outfile=${cliBinaryPath}`
+          ],
+          rootDir
+        );
+        await writeTarGz(cliBinaryPath, cliArchivePath, target.binaryName);
+      }
       const cliChecksum = await sha256(cliArchivePath);
       const cliSize = (await stat(cliArchivePath)).size;
       checksums.push(`${cliChecksum}  ${cliName}`);

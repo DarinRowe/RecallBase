@@ -14,12 +14,12 @@
     "declarationMap": true,
     "sourceMap": true,
     "composite": true,
+    "types": ["bun"],
     "outDir": "dist",
-    "baseUrl": ".",
     "paths": {
-      "@recallbase/contracts": ["packages/contracts/src/index.ts"],
-      "@recallbase/core": ["packages/core/src/index.ts"],
-      "@recallbase/importers": ["packages/importers/src/index.ts"]
+      "@recallbase/contracts": ["./packages/contracts/src/index.ts"],
+      "@recallbase/core": ["./packages/core/src/index.ts"],
+      "@recallbase/importers": ["./packages/importers/src/index.ts"]
     }
   }
 }

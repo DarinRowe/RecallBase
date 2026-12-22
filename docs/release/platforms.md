@@ -9,9 +9,9 @@ curl -fsSL https://github.com/DarinRowe/RecallBase/releases/latest/download/inst
 
 Each GitHub Release includes `install-linux.sh` and platform tarballs named `recallbase-<platform>-<version>.tar.gz`. The Linux installer detects x86_64 or ARM64 glibc, verifies the selected archive against `checksums.sha256`, installs `rb` to `~/.local/bin` by default, and runs `rb --version` before reporting success. Set `RB_VERSION=v<version>` to pin a release, `RB_INSTALL_DIR` to select a destination, or `RB_NO_MODIFY_PATH=1` to leave shell profiles unchanged.
 
-The release script packages Bun-compiled CLI targets. npm uses the Codex CLI pattern: `recallbase@<version>` is a Node 18+ command shim, and platform binaries are published as platform-suffixed versions of the same `recallbase` package. The shim references those versions through npm alias optional dependencies such as `recallbase-darwin-arm64: npm:recallbase@<version>-darwin-arm64`; the platform binary embeds Bun, so npm users do not need a separate Bun installation.
+The release script packages Bun 1.5 AOT-compiled (`compile.aot: true`) CLI targets built natively on each destination OS and architecture. npm uses the Codex CLI pattern: `recallbase@<version>` is a Node 18+ command shim, and platform binaries are published as platform-suffixed versions of the same `recallbase` package. The shim references those versions through npm alias optional dependencies such as `recallbase-darwin-arm64: npm:recallbase@<version>-darwin-arm64`; the platform binary embeds Bun, so npm users do not need a separate Bun installation.
 
-macOS CLI artifacts must be built on macOS. The packaging script applies a fresh ad-hoc signature after Bun compilation, and the packaging smoke test verifies that signature before release artifacts are accepted.
+Bun 1.5 AOT compilation only builds for the host OS and architecture (`compile.aot` does not cross-compile). The `Release` workflow therefore builds and verifies each target natively across the 5-platform matrix (`ubuntu-24.04`, `ubuntu-24.04-arm`, `macos-15-intel`, `macos-14`, `windows-latest`), then assembles the unified GitHub Release manifest, checksums, npm packages, and Homebrew cask. macOS CLI artifacts are built on macOS, ad-hoc signed after Bun compilation, and verified with `codesign --verify --strict` before release artifacts are accepted.
 
 Compiled CLI artifacts disable Bun's runtime `.env` and `bunfig.toml` auto-loading. Running `rb` inside another project must not let that project's configuration redirect RecallBase storage or change runtime behavior; explicit process environment variables remain supported.
 
@@ -52,7 +52,7 @@ rb backup --out recallbase-backup.json --json
 
 ## Supported Targets
 
-- Development target: current macOS arm64 with Bun `1.4.0`.
+- Development target: current macOS arm64 with Bun `1.5.0`.
 - Release smoke targets: Linux latest, macOS latest, and Windows latest.
 - Native-host CI targets: real compiled host installs on macOS latest, Windows latest, and Linux latest, plus POSIX source-host execution with a GUI-safe `PATH`.
 - GitHub Release and npm publishing are gated on executing each exact packaged native-host binary and the user-facing npm shim on Linux x64/arm64, macOS Intel/Apple Silicon, and Windows x64 runners.
@@ -60,7 +60,7 @@ rb backup --out recallbase-backup.json --json
 - npm targets: one package, `recallbase`, with the public version plus platform versions such as `X.Y.Z-darwin-arm64`, `X.Y.Z-linux-x64`, and `X.Y.Z-win32-x64`.
 - Native-host install targets: Chrome, Chromium, Microsoft Edge, and Firefox per-user locations on macOS/Linux/Windows; Chrome for Testing per-user locations on macOS/Linux; safely auto-discovered Chromium profile directories on macOS/Linux; standard plus already-established browser-specific Windows HKCU registrations with compiled `rb.exe`; and persistent explicit user-data/registry targets for every Chromium fork whose product-specific location cannot be inferred safely.
 - Linux prebuilt targets require glibc. musl/Alpine users must currently run the package source with Bun; do not route them to the glibc binary.
-- Source fallback target: any platform that can run Bun 1.4.0 and satisfy the SQLite/FTS requirement.
+- Source fallback target: any platform that can run Bun 1.5.0 and satisfy the SQLite/FTS requirement.
 
 ## Publishing Notes
 
@@ -98,12 +98,19 @@ Homebrew distribution is not public yet. Do not advertise a `brew install` comma
 3. Run the `Release` workflow with `homebrew_tap_repo=<owner>/<tap-repo>`.
 4. The workflow writes `Casks/recallbase.rb` from the GitHub Release manifest and pushes it to the tap.
 
-Manual release packaging commands:
+Manual single-host packaging commands (native AOT binary for the current OS/arch):
 
 ```bash
 bun run release:prepare -- --version=X.Y.Z
-bun run scripts/package-release.ts --version=vX.Y.Z --cli-targets=all
-bun run scripts/package-npm.ts --version=X.Y.Z --targets=all
+bun run scripts/package-release.ts --version=vX.Y.Z --cli-targets=host
+bun run scripts/package-npm.ts --version=X.Y.Z --targets=host
+```
+
+Multi-platform release assembly (after building each target archive natively):
+
+```bash
+bun run scripts/package-release.ts --version=vX.Y.Z --cli-targets=all --from-archives=<archives-dir>
+bun run scripts/package-npm.ts --version=X.Y.Z --targets=all --meta-only
 bun run scripts/package-homebrew.ts --version=vX.Y.Z --repo=DarinRowe/RecallBase
 ```
 
