@@ -30,7 +30,7 @@ describe("release preparation", () => {
     expect(changelog).toContain("## [Unreleased]\n\n## [0.1.9] - 2026-08-22\n\n### Added\n\n- Added a feature.");
     expect(changelog).toContain("[Unreleased]: https://github.com/DarinRowe/RecallBase/compare/v0.1.9...HEAD");
     expect(changelog).toContain("[0.1.9]: https://github.com/DarinRowe/RecallBase/compare/v0.1.8...v0.1.9");
-    for (const path of ["package.json", "apps/cli/package.json", ".claude-plugin/plugin.json", "gemini-extension.json"]) {
+    for (const path of ["package.json", "apps/cli/package.json", "gemini-extension.json"]) {
       expect(JSON.parse(await readFile(join(rootDir, path), "utf8")).version).toBe("0.1.9");
     }
     expect(await readFile(join(rootDir, "bun.lock"), "utf8")).toContain('"version": "0.1.9"');
@@ -47,8 +47,7 @@ async function fixtureRoot(): Promise<string> {
   const rootDir = await mkdtemp(join(tmpdir(), "recallbase-release-process-"));
   tempDirs.push(rootDir);
   await mkdir(join(rootDir, "apps/cli"), { recursive: true });
-  await mkdir(join(rootDir, ".claude-plugin"), { recursive: true });
-  for (const path of ["package.json", "apps/cli/package.json", ".claude-plugin/plugin.json", "gemini-extension.json"]) {
+  for (const path of ["package.json", "apps/cli/package.json", "gemini-extension.json"]) {
     await writeFile(join(rootDir, path), `${JSON.stringify({ name: "recallbase", version: "0.1.8" }, null, 2)}\n`);
   }
   await writeFile(join(rootDir, "bun.lock"), `{

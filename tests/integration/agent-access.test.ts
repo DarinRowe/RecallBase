@@ -6,14 +6,11 @@ import { runCommand } from "../../apps/cli/src/cli";
 import { buildSingleFileSkill, singleFileSkillPath } from "../../scripts/package-agent-skill";
 
 describe("Agent access", () => {
-  test("the Claude plugin exposes the canonical skill at the package version", () => {
-    const plugin = JSON.parse(readFileSync(resolve(".claude-plugin/plugin.json"), "utf8"));
-    const packageMetadata = JSON.parse(readFileSync(resolve("package.json"), "utf8"));
+  test("canonical Agent Skill uses the current license and omits Claude plugin manifest", () => {
+    const skill = readFileSync(resolve("skills/recallbase/SKILL.md"), "utf8");
 
-    expect(plugin.name).toBe("recallbase");
-    expect(plugin.version).toBe(packageMetadata.version);
-    expect(plugin.skills).toBe("./skills/");
-    expect(existsSync(resolve("skills/recallbase/SKILL.md"))).toBe(true);
+    expect(existsSync(resolve(".claude-plugin/plugin.json"))).toBe(false);
+    expect(skill).toContain("license: LicenseRef-MITNC-1.0");
   });
 
   test("Gemini and single-file registries receive current Skill instructions", () => {

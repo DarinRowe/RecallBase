@@ -13,9 +13,7 @@ facts:
   agent_skill_install: npx skills add DarinRowe/RecallBase --global
   agent_skill_prerequisite: The rb CLI must be installed separately and available on PATH; installing the Agent Skill does not install the executable.
   agent_skill_purpose: Recover context from local AI conversation history for same-day summaries, session continuation, and source-backed decision tracing.
-  agent_skill_validation: The repository includes a fixture-backed integration test for the documented sources, today, search, and open workflow; the package passes the Codex Skill validator, Claude plugin strict validation, gh skill publish dry-run, and skills CLI discovery.
-  claude_plugin_path: .claude-plugin/plugin.json
-  claude_plugin_layout: The repository root is a single-Skill Claude Code plugin whose manifest points to the canonical skills directory.
+  agent_skill_validation: The repository includes a fixture-backed integration test for the documented sources, today, search, and open workflow; the package passes the Codex Skill validator, gh skill publish dry-run, and skills CLI discovery.
   gemini_extension_path: gemini-extension.json
   gemini_extension_layout: The repository root is a Gemini CLI extension whose canonical Agent Skill remains in skills/recallbase.
   agent_skill_single_file_url: https://github.com/DarinRowe/RecallBase/blob/main/distributions/recallbase/SKILL.md
