@@ -34,6 +34,7 @@
   "scripts": {
     "typecheck": "bunx tsc -b",
     "test": "bun test --parallel=4",
+    "check": "bun run typecheck && bun run package:agent-skill:check && bun run test",
     "test:packaging": "bun test tests/packaging",
     "package:cli": "bun run scripts/package-cli.ts",
     "package:agent-skill": "bun run scripts/package-agent-skill.ts",

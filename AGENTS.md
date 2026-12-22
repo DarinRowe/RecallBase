@@ -46,6 +46,7 @@ The browser extension source lives in a sibling project. This repository still o
 ## Work Rules
 
 - Read the narrowest relevant doc before changing code.
+- Run `bun run check` locally after changes (runs typecheck, agent-skill check, and full tests — matching everyday CI).
 - Keep code simple and behavior explicit.
 - Do not introduce heavy abstractions or dependencies for small features.
 - Keep user-facing CLI output useful, not just raw IDs.

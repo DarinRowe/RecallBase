@@ -52,9 +52,9 @@ rb backup --out recallbase-backup.json --json
 
 ## Supported Targets
 
-- Development target: current macOS arm64 with Bun `1.5.0`.
-- Release smoke targets: Linux latest, macOS latest, and Windows latest.
-- Native-host CI targets: real compiled host installs on macOS latest, Windows latest, and Linux latest, plus POSIX source-host execution with a GUI-safe `PATH`.
+- Development target: current macOS arm64 with Bun `1.5.0`. Run `bun run check` locally before pushing.
+- Everyday CI target: Linux (`ubuntu-latest`) single-job verification (`bun run check`, AOT CLI packaging, and compiled Linux native-host discovery/install/verify). Docs-only pull requests skip code/packaging steps while keeping the `ci` check active.
+- Multi-OS release verification targets: consolidated in `.github/workflows/release.yml` across all 5 native AOT runners (`ubuntu-24.04`, `ubuntu-24.04-arm`, `macos-15-intel`, `macos-14`, `windows-latest`), covering packaging tests, browser-discovery native-host verification, and npm shim execution on every `v*` tag push or manual `workflow_dispatch` (use `dry_run=true` to verify all 5 platforms on demand without publishing).
 - GitHub Release and npm publishing are gated on executing each exact packaged native-host binary and the user-facing npm shim on Linux x64/arm64, macOS Intel/Apple Silicon, and Windows x64 runners.
 - GitHub Release CLI targets: `darwin-arm64`, `darwin-x64`, `linux-arm64`, `linux-x64`, and `win32-x64`.
 - npm targets: one package, `recallbase`, with the public version plus platform versions such as `X.Y.Z-darwin-arm64`, `X.Y.Z-linux-x64`, and `X.Y.Z-win32-x64`.
