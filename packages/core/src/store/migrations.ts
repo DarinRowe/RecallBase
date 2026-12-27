@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 
 export function migrate(db: Database): void {
+  db.run("PRAGMA busy_timeout = 5000");
   db.run("PRAGMA foreign_keys = ON");
   db.run("PRAGMA journal_mode = WAL");
   db.run("PRAGMA synchronous = NORMAL");
@@ -21,6 +22,8 @@ export function migrate(db: Database): void {
       source_version TEXT
     )
   `);
+
+  ensurePendingBrowserPartsSchema(db);
 
   db.run(`
     CREATE TABLE IF NOT EXISTS raw_evidence (
@@ -99,6 +102,31 @@ export function migrate(db: Database): void {
   db.run("CREATE INDEX IF NOT EXISTS conversations_source_capture_signature_idx ON conversations(source_id, json_extract(metadata_json, '$.captureSignature'))");
   db.run("CREATE INDEX IF NOT EXISTS conversations_started_at_idx ON conversations(started_at)");
   db.run("CREATE INDEX IF NOT EXISTS conversations_updated_at_idx ON conversations(updated_at)");
+  db.run("CREATE INDEX IF NOT EXISTS pending_browser_parts_staged_at_idx ON pending_browser_parts(staged_at)");
+}
+
+function ensurePendingBrowserPartsSchema(db: Database): void {
+  const columns = db.query("PRAGMA table_info(pending_browser_parts)").all() as Array<{ name: string; pk: number }>;
+  if (columns.length > 0) {
+    const hasPartCount = columns.some((column) => column.name === "part_count");
+    const hasStagedAt = columns.some((column) => column.name === "staged_at");
+    const pkColumns = columns.filter((column) => column.pk > 0).map((column) => column.name);
+    if (!hasPartCount || !hasStagedAt || !pkColumns.includes("revision")) {
+      db.run("DROP TABLE pending_browser_parts");
+    }
+  }
+  db.run(`
+    CREATE TABLE IF NOT EXISTS pending_browser_parts (
+      source_id TEXT NOT NULL,
+      base_id TEXT NOT NULL,
+      revision TEXT NOT NULL,
+      part_count INTEGER NOT NULL,
+      part INTEGER NOT NULL,
+      staged_at INTEGER NOT NULL,
+      content TEXT NOT NULL,
+      PRIMARY KEY (source_id, base_id, revision, part)
+    )
+  `);
 }
 
 function ensureColumn(db: Database, table: string, column: string, definition: string): void {

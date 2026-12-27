@@ -161,12 +161,15 @@ export interface MessageAttachment {
   width?: number;
   height?: number;
   source?: string;
+  origin?: "uploaded" | "generated" | "connected" | "unknown";
 }
 
 export interface MessageCitation {
   title?: string;
   url: string;
   source?: string;
+  type?: string;
+  matchedText?: string;
 }
 
 export interface MessageMedia {
@@ -217,6 +220,8 @@ export interface BackupResult {
 }
 
 export interface BrowserExtensionCapturePayload {
+  /** Only complete provider snapshots may replace an earlier conversation set. */
+  snapshot?: { revision: string; count: number };
   schemaVersion: 1;
   sourceId: string;
   sourceLabel: string;

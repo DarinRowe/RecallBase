@@ -7,6 +7,7 @@ export interface BrowserSiteContract {
   docsName: string;
   hosts: readonly string[];
   validPath: RegExp;
+  conversationQuery?: (url: URL) => string | undefined;
   hostPermissionPatterns: readonly string[];
   assetHostPermissionPatterns: readonly string[];
   contentScriptMatches: readonly string[];
@@ -40,9 +41,9 @@ export const browserSites = [
     assetHostPermissionPatterns: ["https://lh3.googleusercontent.com/*", "https://lh3.google.com/rd-gg/*"]
   }),
   site("deepseek", "DeepSeek", ["chat.deepseek.com"], /^\/a\/chat\/s\/[^/]+$/),
-  site("kimi", "Kimi", ["kimi.com", "moonshot.cn"], /^\/chat\/[^/]+/, {
-    hostPermissionPatterns: ["https://kimi.moonshot.cn/*", "https://kimi.com/*", "https://www.kimi.com/*"],
-    contentScriptMatches: ["https://kimi.moonshot.cn/*", "https://kimi.com/*", "https://www.kimi.com/*"]
+  site("kimi", "Kimi", ["kimi.com", "kimi.ai", "moonshot.cn"], /^\/chat\/[^/]+/, {
+    hostPermissionPatterns: ["https://kimi.moonshot.cn/*", "https://kimi.com/*", "https://www.kimi.com/*", "https://kimi.ai/*", "https://www.kimi.ai/*"],
+    contentScriptMatches: ["https://kimi.moonshot.cn/*", "https://kimi.com/*", "https://www.kimi.com/*", "https://kimi.ai/*", "https://www.kimi.ai/*"]
   }),
   site("qianwen", "Qwen", ["qianwen.com", "qwen.ai"], /^\/(?:chat\/[a-f0-9]+|c\/[a-f0-9-]+)$/, {
     docsName: "Qwen / 千问",
@@ -62,21 +63,34 @@ export const browserSites = [
   site("grok", "Grok", ["grok.com"], /^(\/(chat|c)\/[^/]+|\/|\/imagine(?:\/post\/[^/]+)?\/?)$/, {
     assetHostPermissionPatterns: ["https://assets.grok.com/*"]
   }),
-  site("perplexity", "Perplexity", ["perplexity.ai"], /^\/(search\/[^/]+|spaces\/[^/]+\/search\/[^/]+)/, {
+  site("perplexity", "Perplexity", ["perplexity.ai"], /^\/((?:search|session)\/[^/]+|spaces\/[^/]+\/(?:search|session)\/[^/]+)/, {
     adapterKind: "custom",
     assetHostPermissionPatterns: ["https://pplx-res.cloudinary.com/*", "https://assets.perplexity.ai/*", "https://user-gen-media-assets.s3.us-east-1.amazonaws.com/*"],
     hostPermissionPatterns: ["https://perplexity.ai/*", "https://www.perplexity.ai/*"],
     contentScriptMatches: ["https://perplexity.ai/*", "https://www.perplexity.ai/*"]
   }),
-  site("notebooklm", "NotebookLM", ["notebooklm.google.com"], /^\/notebook\/[^/]+/),
+  site("notebooklm", "NotebookLM", ["notebooklm.google.com", "notebook.google.com"], /^\/notebook\/[^/]+/),
   site("google-ai-studio", "Google AI Studio", ["aistudio.google.com"], /^\/(app\/)?(u\/\d+\/)?prompts\/[^/]+/, {
     assetHostPermissionPatterns: ["https://lh3.googleusercontent.com/*"]
+  }),
+  site("genspark", "Genspark", ["www.genspark.ai"], /^\/(?:agents|genteam\/genspark\/channel\/ch_[a-zA-Z0-9_-]{1,128})\/?$/, {
+    assetHostPermissionPatterns: ["https://www.genspark.ai/api/files/s/*"],
+    conversationQuery(url) {
+      if (url.origin !== "https://www.genspark.ai") return undefined;
+      if (!url.pathname.startsWith("/agents")) {
+        const threads = url.searchParams.getAll("thread");
+        if (!threads.length) return "";
+        return threads.length === 1 && /^ch_[a-zA-Z0-9_-]{1,128}$/.test(threads[0]!) ? `?thread=${threads[0]}` : undefined;
+      }
+      const ids = url.searchParams.getAll("id");
+      return ids.length === 1 && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(ids[0]!) ? `?id=${ids[0]}` : undefined;
+    }
   }),
   site("github-copilot", "GitHub Copilot", ["github.com"], /^\/copilot(?:\/.*)?$/, {
     hostPermissionPatterns: ["https://github.com/*"],
     contentScriptMatches: ["https://github.com/copilot*"]
   }),
-  site("microsoft-copilot", "Microsoft Copilot", ["copilot.microsoft.com"], /^\/($|chats?\/[^/]+|threads?\/[^/]+)/, {
+  site("microsoft-copilot", "Microsoft Copilot", ["copilot.microsoft.com", "copilot.com"], /^\/($|chat\/conversation\/[^/]+|chats?\/(?!all(?:\/|$)|conversation(?:\/|$))[^/]+|threads?\/[^/]+)/, {
     assetHostPermissionPatterns: ["https://copilot.microsoft.com/images/*", "https://copilot.microsoft.com/th/id/*"]
   })
 ] as const satisfies readonly BrowserSiteContract[];
@@ -123,7 +137,8 @@ export function assertSupportedBrowserSiteCapture(input: BrowserSiteCaptureRefer
 
 export function matchesBrowserSiteUrl(siteContract: BrowserSiteContract, url: URL): boolean {
   return siteContract.hosts.some((host) => url.hostname === host || url.hostname.endsWith(`.${host}`)) &&
-    siteContract.validPath.test(url.pathname);
+    siteContract.validPath.test(url.pathname) &&
+    (!siteContract.conversationQuery || siteContract.conversationQuery(url) !== undefined);
 }
 
 export function parseBrowserSiteHttpsUrl(value: string): URL {
@@ -137,6 +152,7 @@ function site(
   validPath: RegExp,
   options: {
     docsName?: string;
+    conversationQuery?: BrowserSiteContract["conversationQuery"];
     hostPermissionPatterns?: readonly string[];
     assetHostPermissionPatterns?: readonly string[];
     contentScriptMatches?: readonly string[];
@@ -151,6 +167,7 @@ function site(
     docsName: options.docsName ?? sourceLabel,
     hosts,
     validPath,
+    ...(options.conversationQuery ? { conversationQuery: options.conversationQuery } : {}),
     hostPermissionPatterns: options.hostPermissionPatterns ?? defaultPatterns,
     assetHostPermissionPatterns: options.assetHostPermissionPatterns ?? [],
     contentScriptMatches: options.contentScriptMatches ?? options.hostPermissionPatterns ?? defaultPatterns,

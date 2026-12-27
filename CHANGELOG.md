@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Complete browser snapshots isolate concurrent revisions with bounded pending staging, replace obsolete parts and legacy aliases atomically, preserve transcript order when timestamps are estimated, and skip unchanged FTS5 rebuilds. Partial imports retain the existing merge behavior.
+
+- Enabled local imports of Genspark projects, channels and threads, preserved attachment `origin` and citation `type`/`matchedText` fields across the native protocol, and classified native host protocol vs retryable store errors with SQLite `busy_timeout`. Updated browser routes for Kimi, NotebookLM, Copilot and Perplexity. The native host accepts full 2 MiB capture segments.
+
 ### Changed
 
 - Switched project license from MIT to the source-available [MIT + NO CLAUDE License (`MITNC-1.0`, `LicenseRef-MITNC-1.0`)](LICENSE).
