@@ -1,10 +1,14 @@
+import { findBrowserSiteById, matchesBrowserSiteUrl } from "@recallbase/contracts";
 import type { BrowserExtensionCapturePayload, ExtensionHostRequest, ExtensionHostResponse, MessageAttachment, MessageCitation, MessageMedia } from "@recallbase/contracts";
 
-const MAX_NATIVE_MESSAGE_BYTES = 1024 * 1024;
+// A browser capture can contain a 2 MiB segment plus its native request envelope.
+// Keep responses within the browser's smaller host-to-extension limit.
+const MAX_NATIVE_REQUEST_BYTES = 2 * 1024 * 1024 + 64 * 1024;
+const MAX_NATIVE_RESPONSE_BYTES = 1024 * 1024;
 
 export function encodeNativeMessage(message: ExtensionHostResponse | ExtensionHostRequest): Uint8Array {
   const body = new TextEncoder().encode(JSON.stringify(message));
-  if (body.byteLength > MAX_NATIVE_MESSAGE_BYTES) throw new Error("Native message is too large.");
+  if (body.byteLength > ("ok" in message ? MAX_NATIVE_RESPONSE_BYTES : MAX_NATIVE_REQUEST_BYTES)) throw new Error("Native message is too large.");
   const framed = new Uint8Array(4 + body.byteLength);
   new DataView(framed.buffer).setUint32(0, body.byteLength, true);
   framed.set(body, 4);
@@ -14,20 +18,17 @@ export function encodeNativeMessage(message: ExtensionHostResponse | ExtensionHo
 export function decodeNativeMessage(bytes: Uint8Array): ExtensionHostRequest {
   if (bytes.byteLength < 4) throw new Error("Native message is missing a length prefix.");
   const length = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(0, true);
-  if (length > MAX_NATIVE_MESSAGE_BYTES) throw new Error("Native message is too large.");
+  if (length > MAX_NATIVE_REQUEST_BYTES) throw new Error("Native message is too large.");
   if (bytes.byteLength - 4 < length) throw new Error("Native message ended before the declared length.");
-  return parseNativeRequest(JSON.parse(new TextDecoder().decode(bytes.slice(4, 4 + length))));
+  return parseNativeRequest(JSON.parse(new TextDecoder().decode(bytes.subarray(4, 4 + length))));
 }
 
 export function readNativeMessage(read: (buffer: Uint8Array, offset: number, length: number) => number): ExtensionHostRequest {
   const header = readExact(read, 4);
   const length = new DataView(header.buffer, header.byteOffset, header.byteLength).getUint32(0, true);
-  if (length > MAX_NATIVE_MESSAGE_BYTES) throw new Error("Native message is too large.");
+  if (length > MAX_NATIVE_REQUEST_BYTES) throw new Error("Native message is too large.");
   const body = readExact(read, length);
-  const framed = new Uint8Array(4 + body.byteLength);
-  framed.set(header, 0);
-  framed.set(body, 4);
-  return decodeNativeMessage(framed);
+  return parseNativeRequest(JSON.parse(new TextDecoder().decode(body)));
 }
 
 export function parseNativeRequest(value: unknown): ExtensionHostRequest {
@@ -83,13 +84,14 @@ function parseCapturePayload(value: unknown): BrowserExtensionCapturePayload {
     if (typeof diagnostic.evidenceRef === "string") parsed.evidenceRef = diagnostic.evidenceRef;
     return parsed;
   });
+  const site = readString(value.site, "site");
   const payload: BrowserExtensionCapturePayload = {
     schemaVersion: 1,
     sourceId: readId(value.sourceId, "sourceId"),
     sourceLabel: readString(value.sourceLabel, "sourceLabel"),
-    site: readString(value.site, "site"),
+    site,
     upstreamConversationId: readString(value.upstreamConversationId, "upstreamConversationId"),
-    url: readCaptureUrl(value.url, "url"),
+    url: nativeConversationUrl(site, readString(value.url, "url")),
     title: readString(value.title, "title"),
     capturedAt: readIsoDate(value.capturedAt, "capturedAt"),
     startedAt: readIsoDate(value.startedAt, "startedAt"),
@@ -98,6 +100,17 @@ function parseCapturePayload(value: unknown): BrowserExtensionCapturePayload {
     diagnostics,
     captureSignature: readString(value.captureSignature, "captureSignature")
   };
+  if (value.snapshot !== undefined) {
+    const snapshot = value.snapshot;
+    const part = /^(.+)#part:([1-9][0-9]*)$/.exec(payload.upstreamConversationId);
+    if (!isRecord(snapshot) || typeof snapshot.revision !== "string" || !/^[a-z0-9]{1,32}$/.test(snapshot.revision) ||
+        typeof snapshot.count !== "number" || !Number.isInteger(snapshot.count) || snapshot.count < 1 || snapshot.count > 32 ||
+        (part ? snapshot.count === 1 || Number(part[2]) > snapshot.count : snapshot.count !== 1) ||
+        !messages.length || diagnostics.some(d => d.severity !== "info")) {
+      throw new Error("Invalid browser snapshot.");
+    }
+    payload.snapshot = { revision: snapshot.revision, count: snapshot.count };
+  }
   const branch = parseBranch(value.branch);
   if (branch) payload.branch = branch;
   return payload;
@@ -170,10 +183,14 @@ function readIsoDate(value: unknown, label: string): string {
   return new Date(timestamp).toISOString();
 }
 
-function readCaptureUrl(value: unknown, label: string): string {
-  const sanitized = sanitizeNativeUrl(readString(value, label));
-  if (!sanitized) throw new Error(`Invalid ${label}.`);
-  return sanitized;
+export function nativeConversationUrl(site: string, raw: string): string {
+  const sanitized = sanitizeNativeUrl(raw);
+  if (!sanitized) throw new Error("Invalid url.");
+  const contract = findBrowserSiteById(site);
+  if (!contract?.conversationQuery) return sanitized;
+  const url = new URL(raw);
+  if (!matchesBrowserSiteUrl(contract, url)) throw new Error("Unsupported browser conversation URL.");
+  return sanitized + contract.conversationQuery(url);
 }
 
 function readArray(value: unknown, label: string): unknown[] {
@@ -191,6 +208,11 @@ function parseAttachments(value: unknown): MessageAttachment[] {
     const id = optionalTrimmedString(item.id);
     const mimeType = optionalTrimmedString(item.mimeType);
     const source = optionalTrimmedString(item.source);
+    const rawOrigin = optionalTrimmedString(item.origin);
+    const origin: MessageAttachment["origin"] | undefined =
+      rawOrigin === "uploaded" || rawOrigin === "generated" || rawOrigin === "connected" || rawOrigin === "unknown"
+        ? rawOrigin
+        : undefined;
     const sizeBytes = typeof item.sizeBytes === "number" && Number.isFinite(item.sizeBytes) && item.sizeBytes >= 0 ? item.sizeBytes : undefined;
     const url = sanitizeNativeAssetUrl(item.url);
     const width = typeof item.width === "number" && Number.isFinite(item.width) && item.width >= 0 ? item.width : undefined;
@@ -198,6 +220,7 @@ function parseAttachments(value: unknown): MessageAttachment[] {
     if (id) attachment.id = id;
     if (mimeType) attachment.mimeType = mimeType;
     if (source) attachment.source = source;
+    if (origin) attachment.origin = origin;
     if (sizeBytes !== undefined) attachment.sizeBytes = sizeBytes;
     if (url) attachment.url = url;
     if (width !== undefined) attachment.width = width;
@@ -215,8 +238,12 @@ function parseCitations(value: unknown): MessageCitation[] {
     const citation: MessageCitation = { url };
     const title = optionalTrimmedString(item.title);
     const source = optionalTrimmedString(item.source);
+    const type = optionalTrimmedString(item.type);
+    const matchedText = optionalTrimmedString(item.matchedText);
     if (title) citation.title = title;
     if (source) citation.source = source;
+    if (type) citation.type = type;
+    if (matchedText) citation.matchedText = matchedText;
     return [citation];
   });
 }

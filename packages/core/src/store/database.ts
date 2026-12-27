@@ -103,6 +103,11 @@ export interface ImportBatchResult {
   diagnostics: number;
 }
 
+const PENDING_BROWSER_SNAPSHOT_TTL_MS = 10 * 60 * 1000;
+const MAX_PENDING_BROWSER_SNAPSHOT_GROUPS = 4;
+const MAX_PENDING_BROWSER_SNAPSHOT_BYTES = 24 * 1024 * 1024;
+const BROWSER_SNAPSHOT_REVISION_PATTERN = /^[a-z0-9]{1,32}$/;
+
 export class LocalDatabase {
   readonly db: Database;
 
@@ -116,6 +121,160 @@ export class LocalDatabase {
     this.db.close();
   }
 
+  // Each native request carries one durable part. Publish the replacement and
+  // its search index together only when every part of that revision is present.
+  importBrowserSnapshot(
+    batch: ImportBatchInput,
+    snapshot: { count: number; revision: string },
+    options?: { nowMs?: number }
+  ): ImportBatchResult {
+    const item = batch.conversations[0];
+    const source = batch.sourceId;
+    if (!item?.upstreamId || item.sourceId !== source || !source.startsWith("browser-extension-") ||
+        batch.scope !== "conversations" || batch.conversations.length !== 1 ||
+        item.messages.length === 0 || hasNonInfoDiagnostics(batch)) {
+      throw new Error("Invalid browser snapshot batch.");
+    }
+    const upstreamId = item.upstreamId;
+    const match = /^(.+)#part:([1-9][0-9]*)$/.exec(upstreamId);
+    const base = match?.[1] ?? upstreamId;
+    const part = Number(match?.[2] ?? 1);
+    const { count, revision } = snapshot;
+    if (typeof revision !== "string" || !BROWSER_SNAPSHOT_REVISION_PATTERN.test(revision) ||
+        !Number.isInteger(count) || count < 1 || count > 32 || part > count || Boolean(match) !== (count > 1)) {
+      throw new Error("Invalid browser snapshot size.");
+    }
+    return this.db.transaction(() => {
+      const importedAt = new Date().toISOString();
+      const nowMs = options?.nowMs ?? Date.now();
+      const receipt: ImportBatchResult = {
+        conversations: 1,
+        messages: item.messages.length,
+        rawEvidence: 0,
+        diagnostics: (batch.diagnostics?.length ?? 0) + (item.diagnostics?.length ?? 0)
+      };
+      const signature = metadataString(item.metadata, "captureSignature");
+      if (signature) {
+        const published = this.db.query(
+          "SELECT title FROM conversations WHERE source_id = ? AND upstream_id = ? AND json_extract(metadata_json, '$.captureSignature') = ?"
+        ).get(source, upstreamId, signature) as { title: string } | null;
+        // A local title override keeps the original content signature.
+        if (published) {
+          if (published.title === item.title) return receipt;
+          const itemWithDigest = item.rawEvidence.length === 0
+            ? { ...item, metadata: { ...item.metadata, browserMessagesDigest: computeBrowserMessagesDigest(item.messages) } }
+            : item;
+          return this.importBatch({ ...batch, conversations: [itemWithDigest] });
+        }
+      }
+      if (count > 1) {
+        this.db.query("DELETE FROM pending_browser_parts WHERE staged_at < ?")
+          .run(nowMs - PENDING_BROWSER_SNAPSHOT_TTL_MS);
+        this.db.query("DELETE FROM pending_browser_parts WHERE source_id = ? AND base_id = ? AND revision = ? AND part_count != ?")
+          .run(source, base, revision, count);
+        this.db.query(
+          "INSERT OR REPLACE INTO pending_browser_parts (source_id, base_id, revision, part_count, part, staged_at, content) VALUES (?, ?, ?, ?, ?, ?, ?)"
+        ).run(source, base, revision, count, part, nowMs, JSON.stringify(item));
+        this.prunePendingBrowserSnapshots(source, base, revision);
+        const pending = this.db.query(
+          "SELECT count(*) AS n FROM pending_browser_parts WHERE source_id = ? AND base_id = ? AND revision = ? AND part_count = ?"
+        ).get(source, base, revision, count) as { n: number };
+        if (pending.n !== count) return receipt;
+        let expectedPart = 1;
+        for (const row of this.db.query(
+          "SELECT content FROM pending_browser_parts WHERE source_id = ? AND base_id = ? AND revision = ? AND part_count = ? ORDER BY part"
+        ).iterate(source, base, revision, count) as Iterable<{ content: string }>) {
+          const saved = JSON.parse(row.content) as NormalizedConversationInput;
+          if (saved.sourceId !== source || saved.upstreamId !== base + "#part:" + expectedPart || saved.messages.length === 0) {
+            throw new Error("Invalid pending browser snapshot.");
+          }
+          expectedPart++;
+          if (!this.refreshUnchangedBrowserPart(saved)) {
+            this.upsertConversation(saved, importedAt, false);
+          }
+        }
+        if (expectedPart !== count + 1) {
+          throw new Error("Invalid pending browser snapshot.");
+        }
+      } else {
+        const singleItem: NormalizedConversationInput = {
+          ...item,
+          ...(item.metadata ? { metadata: { ...item.metadata } } : {})
+        };
+        if (!this.refreshUnchangedBrowserPart(singleItem)) {
+          this.upsertConversation(singleItem, importedAt, false);
+        }
+      }
+
+      const obsoleteIds = new Set<string>();
+      const prefix = base + "#part:";
+      const old = this.db.query(
+        "SELECT id, upstream_id FROM conversations WHERE source_id = ? AND upstream_id >= ? AND upstream_id < ?"
+      ).all(source, prefix, prefix + ":") as Array<{ id: string; upstream_id: string }>;
+      for (const row of old) {
+        const suffix = row.upstream_id.slice(prefix.length);
+        if (/^[1-9][0-9]*$/.test(suffix) && (count === 1 || Number(suffix) > count)) {
+          obsoleteIds.add(row.id);
+        }
+      }
+      if (count > 1) {
+        const baseAliases = upstreamIdentityAliases({ ...item, upstreamId: base });
+        if (baseAliases.length > 0) {
+          const placeholders = baseAliases.map(() => "?").join(", ");
+          for (const row of this.db.query(
+            `SELECT id FROM conversations WHERE source_id = ? AND upstream_id IN (${placeholders})`
+          ).all(source, ...baseAliases) as Array<{ id: string }>) {
+            obsoleteIds.add(row.id);
+          }
+        }
+      }
+      this.deleteConversationIds([...obsoleteIds]);
+      if (count > 1) {
+        this.db.query("DELETE FROM pending_browser_parts WHERE source_id = ? AND base_id = ? AND revision = ?")
+          .run(source, base, revision);
+      }
+      this.finalizeBatchSourceStatus(batch, importedAt, false);
+      return receipt;
+    }).immediate();
+  }
+
+  private prunePendingBrowserSnapshots(keepSource: string, keepBase: string, keepRevision: string): void {
+    const groups = this.db.query(
+      `SELECT source_id, base_id, revision, MAX(staged_at) AS latest_staged_at,
+              SUM(LENGTH(CAST(content AS BLOB))) AS bytes
+       FROM pending_browser_parts
+       GROUP BY source_id, base_id, revision
+       ORDER BY latest_staged_at ASC`
+    ).all() as Array<{ source_id: string; base_id: string; revision: string; latest_staged_at: number; bytes: number }>;
+    let groupCount = groups.length;
+    let totalBytes = groups.reduce((sum, group) => sum + Number(group.bytes ?? 0), 0);
+    if (groupCount <= MAX_PENDING_BROWSER_SNAPSHOT_GROUPS && totalBytes <= MAX_PENDING_BROWSER_SNAPSHOT_BYTES) return;
+    for (const group of groups) {
+      if (groupCount <= MAX_PENDING_BROWSER_SNAPSHOT_GROUPS && totalBytes <= MAX_PENDING_BROWSER_SNAPSHOT_BYTES) break;
+      if (group.source_id === keepSource && group.base_id === keepBase && group.revision === keepRevision) continue;
+      this.db.query("DELETE FROM pending_browser_parts WHERE source_id = ? AND base_id = ? AND revision = ?")
+        .run(group.source_id, group.base_id, group.revision);
+      groupCount -= 1;
+      totalBytes -= Number(group.bytes ?? 0);
+    }
+  }
+
+  // Called only inside the publication transaction, after all parts arrived.
+  // The revision changes for every sibling. Match the actual indexed content
+  // independently, including message order, timestamps, and attachment metadata.
+  private refreshUnchangedBrowserPart(part: NormalizedConversationInput): boolean {
+    if (!part.upstreamId || part.rawEvidence.length) return false;
+    const digest = computeBrowserMessagesDigest(part.messages);
+    part.metadata = { ...part.metadata, browserMessagesDigest: digest };
+    const result = this.db.query(
+      `UPDATE conversations SET source_label = ?, started_at = ?, updated_at = ?, metadata_json = ?
+       WHERE source_id = ? AND upstream_id = ? AND title = ? AND message_count = ?
+         AND json_extract(metadata_json, '$.browserMessagesDigest') = ?`
+    ).run(part.sourceLabel, part.startedAt, part.updatedAt, JSON.stringify(part.metadata),
+      part.sourceId, part.upstreamId, part.title, part.messages.length, digest);
+    return result.changes === 1;
+  }
+
   importBatch(batch: ImportBatchInput): ImportBatchResult {
     const importedAt = new Date().toISOString();
     const mergeMessages = batch.scope === "partial" || hasErrorDiagnostics(batch);
@@ -126,6 +285,7 @@ export class LocalDatabase {
       let rawCount = 0;
 
       if (fullSourceImport) {
+        this.db.query("DELETE FROM pending_browser_parts WHERE source_id = ?").run(batch.sourceId);
         this.db.query("DELETE FROM parser_diagnostics WHERE source_id = ?").run(batch.sourceId);
         this.db
           .query(
@@ -138,164 +298,31 @@ export class LocalDatabase {
         this.db.query("DELETE FROM raw_evidence WHERE source_id = ?").run(batch.sourceId);
       }
 
-      const canonicalConversations = conversations.map((conversation) => ({
-        conversation,
-        id: this.resolveConversationId(conversation)
-      }));
+      const canonicalConversations = conversations.map((conversation) => {
+        const existingId = this.findExistingConversationId(conversation);
+        const id = existingId ?? conversationIdFor(conversation);
+        const isExisting = existingId !== undefined || this.conversationExists(id);
+        return { conversation, id, isExisting };
+      });
       if (fullSourceImport) {
         this.deleteSourceConversationsExcept(batch.sourceId, canonicalConversations.map((item) => item.id));
       }
 
+      const writtenIds = new Set<string>();
       for (const item of canonicalConversations) {
-        const conversationId = item.id;
-        const retainedRefs = new Set<string>();
-        const retainedMessageRefs = new Map<string, string>();
-        const conversation = mergeMessages
-          ? this.mergeWithExistingConversation(item.conversation, conversationId, retainedRefs, retainedMessageRefs)
-          : item.conversation;
-        this.deleteDuplicateConversations(conversation, conversationId);
-        const rawIds = new Map<string, string>();
-
-        for (const raw of conversation.rawEvidence) {
-          const record = normalizeRawEvidence(raw);
-          rawIds.set(raw.uri, record.id);
-          this.db
-            .query(
-              `INSERT OR IGNORE INTO raw_evidence
-               (id, source_id, uri, content_hash, content, metadata_json, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?)`
-            )
-            .run(
-              record.id,
-              record.sourceId,
-              record.uri,
-              record.contentHash,
-              record.content,
-              JSON.stringify(record.metadata ?? {}),
-              importedAt
-            );
-          const changes = this.db.query("SELECT changes() AS count").get() as { count: number } | undefined;
-          rawCount += changes?.count ?? 0;
-        }
-
-        this.db
-          .query(
-            `INSERT INTO conversations
-             (id, source_id, source_label, upstream_id, title, started_at, updated_at, message_count, raw_evidence_refs_json, metadata_json)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-             ON CONFLICT(id) DO UPDATE SET
-               source_label = excluded.source_label,
-               title = excluded.title,
-               started_at = excluded.started_at,
-               updated_at = excluded.updated_at,
-               message_count = excluded.message_count,
-               raw_evidence_refs_json = excluded.raw_evidence_refs_json,
-               metadata_json = excluded.metadata_json,
-               upstream_id = excluded.upstream_id`
-          )
-          .run(
-            conversationId,
-            conversation.sourceId,
-            conversation.sourceLabel,
-            conversation.upstreamId ?? null,
-            conversation.title,
-            conversation.startedAt,
-            conversation.updatedAt,
-            conversation.messages.length,
-            JSON.stringify([...new Set([...retainedRefs, ...rawIds.values()])]),
-            JSON.stringify(conversation.metadata ?? {})
-          );
-
-        this.db.query("DELETE FROM messages WHERE conversation_id = ?").run(conversationId);
-        this.db.query("DELETE FROM conversation_fts WHERE conversation_id = ?").run(conversationId);
-
-        conversation.messages.forEach((message, index) => {
-          const messageId = stableId("msg", [
-            conversationId,
-            conversation.sourceId,
-            conversation.upstreamId ?? conversation.title,
-            message.upstreamId ?? String(index),
-            message.createdAt,
-            message.text,
-            message.thinking ?? ""
-          ]);
-          const rawEvidenceId = message.rawEvidenceUri ? rawIds.get(message.rawEvidenceUri) : undefined;
-          this.db
-            .query(
-              `INSERT INTO messages
-               (id, conversation_id, upstream_id, upstream_ids_json, role, created_at, updated_at, text, thinking, model_id, attachments_json, citations_json, media_json, raw_evidence_id)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-            )
-            .run(
-              messageId,
-              conversationId,
-              message.upstreamId ?? null,
-              JSON.stringify(message.upstreamIds ?? []),
-              message.role,
-              message.createdAt,
-              message.updatedAt ?? null,
-              message.text,
-              message.thinking ?? null,
-              message.modelId ?? null,
-              JSON.stringify(message.attachments ?? []),
-              JSON.stringify(message.citations ?? []),
-              JSON.stringify(message.media ?? []),
-              rawEvidenceId ?? retainedMessageRefs.get(messageMergeKey(message)) ?? null
-            );
-          this.db
-            .query(
-              "INSERT INTO conversation_fts (conversation_id, message_id, title, content) VALUES (?, ?, ?, ?)"
-            )
-            .run(conversationId, messageId, conversation.title, messageSearchText(message));
-          messageCount += 1;
-        });
-
-        for (const diagnostic of conversation.diagnostics ?? []) {
-          this.insertDiagnostic(diagnostic, importedAt);
-        }
-      }
-
-      for (const diagnostic of batch.diagnostics ?? []) {
-        this.insertDiagnostic(diagnostic, importedAt);
-      }
-
-      const sourceTotals = this.sourceTotals(batch.sourceId);
-      const existingSource = fullSourceImport ? undefined : this.sources().find((source) => source.id === batch.sourceId);
-      const health = batch.diagnostics?.some((diagnostic) => diagnostic.severity === "error")
-        ? "partial"
-        : existingSource?.health ?? "healthy";
-      this.db
-        .query(
-          `INSERT INTO source_status
-           (id, label, health, confidence, confidence_reason, last_import_at, conversations, messages, raw_evidence, cursor, schema_fingerprint, source_version)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT(id) DO UPDATE SET
-             label = excluded.label,
-             health = excluded.health,
-             confidence = excluded.confidence,
-             confidence_reason = excluded.confidence_reason,
-             last_import_at = excluded.last_import_at,
-             conversations = excluded.conversations,
-             messages = excluded.messages,
-             raw_evidence = excluded.raw_evidence,
-             cursor = excluded.cursor,
-             schema_fingerprint = excluded.schema_fingerprint,
-             source_version = excluded.source_version`
-        )
-        .run(
-          batch.sourceId,
-          batch.sourceLabel,
-          health,
-          batch.confidence,
-          batch.confidenceReason,
+        const stats = this.upsertConversationWithResolution(
+          item.conversation,
+          item.id,
+          item.isExisting || writtenIds.has(item.id),
           importedAt,
-          sourceTotals.conversations,
-          sourceTotals.messages,
-          sourceTotals.rawEvidence,
-          batch.cursor ?? null,
-          batch.schemaFingerprint ?? null,
-          batch.sourceVersion ?? null
+          mergeMessages
         );
+        writtenIds.add(item.id);
+        messageCount += stats.messageCount;
+        rawCount += stats.rawCount;
+      }
+
+      this.finalizeBatchSourceStatus(batch, importedAt, fullSourceImport);
 
       return {
         conversations: conversations.length,
@@ -306,6 +333,186 @@ export class LocalDatabase {
     });
 
     return run();
+  }
+
+  private upsertConversation(
+    conversation: NormalizedConversationInput,
+    importedAt: string,
+    mergeMessages: boolean
+  ): { messageCount: number; rawCount: number } {
+    const existingId = this.findExistingConversationId(conversation);
+    const id = existingId ?? conversationIdFor(conversation);
+    const isExisting = existingId !== undefined || this.conversationExists(id);
+    return this.upsertConversationWithResolution(conversation, id, isExisting, importedAt, mergeMessages);
+  }
+
+  private upsertConversationWithResolution(
+    inputConversation: NormalizedConversationInput,
+    conversationId: string,
+    isExisting: boolean,
+    importedAt: string,
+    mergeMessages: boolean
+  ): { messageCount: number; rawCount: number } {
+    let messageCount = 0;
+    let rawCount = 0;
+    const retainedRefs = new Set<string>();
+    const retainedMessageRefs = new Map<string, string>();
+    const conversation = mergeMessages && isExisting
+      ? this.mergeWithExistingConversation(inputConversation, conversationId, retainedRefs, retainedMessageRefs)
+      : inputConversation;
+    this.deleteDuplicateConversations(conversation, conversationId);
+    const rawIds = new Map<string, string>();
+
+    for (const raw of conversation.rawEvidence) {
+      const record = normalizeRawEvidence(raw);
+      rawIds.set(raw.uri, record.id);
+      this.db
+        .query(
+          `INSERT OR IGNORE INTO raw_evidence
+           (id, source_id, uri, content_hash, content, metadata_json, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          record.id,
+          record.sourceId,
+          record.uri,
+          record.contentHash,
+          record.content,
+          JSON.stringify(record.metadata ?? {}),
+          importedAt
+        );
+      const changes = this.db.query("SELECT changes() AS count").get() as { count: number } | undefined;
+      rawCount += changes?.count ?? 0;
+    }
+
+    this.db
+      .query(
+        `INSERT INTO conversations
+         (id, source_id, source_label, upstream_id, title, started_at, updated_at, message_count, raw_evidence_refs_json, metadata_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           source_label = excluded.source_label,
+           title = excluded.title,
+           started_at = excluded.started_at,
+           updated_at = excluded.updated_at,
+           message_count = excluded.message_count,
+           raw_evidence_refs_json = excluded.raw_evidence_refs_json,
+           metadata_json = excluded.metadata_json,
+           upstream_id = excluded.upstream_id`
+      )
+      .run(
+        conversationId,
+        conversation.sourceId,
+        conversation.sourceLabel,
+        conversation.upstreamId ?? null,
+        conversation.title,
+        conversation.startedAt,
+        conversation.updatedAt,
+        conversation.messages.length,
+        JSON.stringify([...new Set([...retainedRefs, ...rawIds.values()])]),
+        JSON.stringify(conversation.metadata ?? {})
+      );
+
+    if (isExisting) {
+      this.db.query("DELETE FROM messages WHERE conversation_id = ?").run(conversationId);
+      this.db.query("DELETE FROM conversation_fts WHERE conversation_id = ?").run(conversationId);
+    }
+
+    conversation.messages.forEach((message, index) => {
+      const messageId = stableId("msg", [
+        conversationId,
+        conversation.sourceId,
+        conversation.upstreamId ?? conversation.title,
+        message.upstreamId ?? String(index),
+        message.createdAt,
+        message.text,
+        message.thinking ?? ""
+      ]);
+      const rawEvidenceId = message.rawEvidenceUri ? rawIds.get(message.rawEvidenceUri) : undefined;
+      this.db
+        .query(
+          `INSERT INTO messages
+           (id, conversation_id, upstream_id, upstream_ids_json, role, created_at, updated_at, text, thinking, model_id, attachments_json, citations_json, media_json, raw_evidence_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          messageId,
+          conversationId,
+          message.upstreamId ?? null,
+          JSON.stringify(message.upstreamIds ?? []),
+          message.role,
+          message.createdAt,
+          message.updatedAt ?? null,
+          message.text,
+          message.thinking ?? null,
+          message.modelId ?? null,
+          JSON.stringify(message.attachments ?? []),
+          JSON.stringify(message.citations ?? []),
+          JSON.stringify(message.media ?? []),
+          rawEvidenceId ?? retainedMessageRefs.get(messageMergeKey(message)) ?? null
+        );
+      this.db
+        .query(
+          "INSERT INTO conversation_fts (conversation_id, message_id, title, content) VALUES (?, ?, ?, ?)"
+        )
+        .run(conversationId, messageId, conversation.title, messageSearchText(message));
+      messageCount += 1;
+    });
+
+    for (const diagnostic of conversation.diagnostics ?? []) {
+      this.insertDiagnostic(diagnostic, importedAt);
+    }
+
+    return { messageCount, rawCount };
+  }
+
+  private finalizeBatchSourceStatus(batch: ImportBatchInput, importedAt: string, fullSourceImport: boolean): void {
+    for (const diagnostic of batch.diagnostics ?? []) {
+      this.insertDiagnostic(diagnostic, importedAt);
+    }
+
+    const sourceTotals = this.sourceTotals(batch.sourceId);
+    const existingSource = fullSourceImport ? undefined : this.sources().find((source) => source.id === batch.sourceId);
+    const health = batch.diagnostics?.some((diagnostic) => diagnostic.severity === "error")
+      ? "partial"
+      : existingSource?.health ?? "healthy";
+    this.db
+      .query(
+        `INSERT INTO source_status
+         (id, label, health, confidence, confidence_reason, last_import_at, conversations, messages, raw_evidence, cursor, schema_fingerprint, source_version)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           label = excluded.label,
+           health = excluded.health,
+           confidence = excluded.confidence,
+           confidence_reason = excluded.confidence_reason,
+           last_import_at = excluded.last_import_at,
+           conversations = excluded.conversations,
+           messages = excluded.messages,
+           raw_evidence = excluded.raw_evidence,
+           cursor = excluded.cursor,
+           schema_fingerprint = excluded.schema_fingerprint,
+           source_version = excluded.source_version`
+      )
+      .run(
+        batch.sourceId,
+        batch.sourceLabel,
+        health,
+        batch.confidence,
+        batch.confidenceReason,
+        importedAt,
+        sourceTotals.conversations,
+        sourceTotals.messages,
+        sourceTotals.rawEvidence,
+        batch.cursor ?? null,
+        batch.schemaFingerprint ?? null,
+        batch.sourceVersion ?? null
+      );
+  }
+
+  private conversationExists(conversationId: string): boolean {
+    const row = this.db.query("SELECT 1 AS present FROM conversations WHERE id = ? LIMIT 1").get(conversationId) as { present: number } | null;
+    return row !== null;
   }
 
   markSourceAbsent(source: Pick<SourceStatus, "id" | "label" | "confidence" | "confidenceReason">): void {
@@ -476,8 +683,11 @@ export class LocalDatabase {
     const row = rows[0];
     if (!row) return undefined;
 
+    // Browser messages are inserted in transcript order. Estimated dates can
+    // precede the question or be identical across hundreds of replies.
+    const order = row.source_id.startsWith("browser-extension-") ? "rowid" : "created_at, id";
     const messages = this.db
-      .query("SELECT id, role, created_at, updated_at, text, thinking, model_id, upstream_ids_json, attachments_json, citations_json, media_json, raw_evidence_id FROM messages WHERE conversation_id = ? ORDER BY created_at, id")
+      .query(`SELECT id, role, created_at, updated_at, text, thinking, model_id, upstream_ids_json, attachments_json, citations_json, media_json, raw_evidence_id FROM messages WHERE conversation_id = ? ORDER BY ${order}`)
       .all(row.id) as MessageRow[];
 
     return {
@@ -719,7 +929,10 @@ export class LocalDatabase {
   }
 
   private deleteDuplicateConversations(conversation: NormalizedConversationInput, canonicalId: string): void {
-    const duplicateIds = this.findDuplicateConversationIds(conversation, canonicalId);
+    this.deleteConversationIds(this.findDuplicateConversationIds(conversation, canonicalId));
+  }
+
+  private deleteConversationIds(duplicateIds: string[]): void {
     if (duplicateIds.length === 0) return;
 
     const placeholders = duplicateIds.map(() => "?").join(", ");
@@ -732,12 +945,7 @@ export class LocalDatabase {
     const rows = this.db.query("SELECT id FROM conversations WHERE source_id = ?").all(sourceId) as Array<{ id: string }>;
     const keep = new Set(keepIds);
     const deleteIds = rows.map((row) => row.id).filter((id) => !keep.has(id));
-    if (deleteIds.length === 0) return;
-
-    const placeholders = deleteIds.map(() => "?").join(", ");
-    this.db.query(`DELETE FROM conversation_fts WHERE conversation_id IN (${placeholders})`).run(...deleteIds);
-    this.db.query(`DELETE FROM messages WHERE conversation_id IN (${placeholders})`).run(...deleteIds);
-    this.db.query(`DELETE FROM conversations WHERE id IN (${placeholders})`).run(...deleteIds);
+    this.deleteConversationIds(deleteIds);
   }
 
   private mergeWithExistingConversation(conversation: NormalizedConversationInput, conversationId: string, retainedRefs: Set<string>, retainedMessageRefs: Map<string, string>): NormalizedConversationInput {
@@ -753,7 +961,7 @@ export class LocalDatabase {
     if (rows.length === 0) return conversation;
 
     const existingMessages = this.db
-      .query(`SELECT upstream_id, upstream_ids_json, role, created_at, updated_at, text, thinking, model_id, attachments_json, citations_json, media_json, raw_evidence_id FROM messages WHERE conversation_id IN (${placeholders}) ORDER BY created_at, id`)
+      .query(`SELECT upstream_id, upstream_ids_json, role, created_at, updated_at, text, thinking, model_id, attachments_json, citations_json, media_json, raw_evidence_id FROM messages WHERE conversation_id IN (${placeholders}) ORDER BY ${conversation.sourceId.startsWith("browser-extension-") ? "rowid" : "created_at, id"}`)
       .all(...existingIds) as Array<{
         upstream_id: string | null;
         upstream_ids_json: string;
@@ -1082,10 +1290,21 @@ function mergeMetadata(
   return { ...right, ...left };
 }
 
+function computeBrowserMessagesDigest(messages: NormalizedMessageInput[]): string {
+  return createHash("sha256").update(JSON.stringify(messages)).digest("hex");
+}
+
 function hasErrorDiagnostics(batch: ImportBatchInput): boolean {
   return (
     batch.diagnostics?.some((diagnostic) => diagnostic.severity === "error") ||
     batch.conversations.some((conversation) => conversation.diagnostics?.some((diagnostic) => diagnostic.severity === "error"))
+  ) ?? false;
+}
+
+function hasNonInfoDiagnostics(batch: ImportBatchInput): boolean {
+  return (
+    batch.diagnostics?.some((diagnostic) => diagnostic.severity !== "info") ||
+    batch.conversations.some((conversation) => conversation.diagnostics?.some((diagnostic) => diagnostic.severity !== "info"))
   ) ?? false;
 }
 
@@ -1108,7 +1327,7 @@ function upstreamIdentityAliases(conversation: NormalizedConversationInput): str
   }
 
   const site = conversation.sourceId.slice("browser-extension-".length);
-  if (!hasBrowserPathIdentityAliases(site)) {
+  if (/#(?:branch|part):/.test(conversation.upstreamId ?? "") || !hasBrowserPathIdentityAliases(site)) {
     return conversation.upstreamId ? [conversation.upstreamId] : [];
   }
   const url = metadataString(conversation.metadata, "url");
@@ -1123,8 +1342,10 @@ function upstreamIdentityAliases(conversation: NormalizedConversationInput): str
 }
 
 function hasBrowserPathIdentityAliases(site: string): boolean {
-  return site === "perplexity" ||
+  return site === "claude" ||
+    site === "perplexity" ||
     site === "deepseek" ||
+    site === "kimi" ||
     site === "grok" ||
     site === "microsoft-copilot" ||
     site === "yuanbao" ||
@@ -1135,23 +1356,25 @@ function hasBrowserPathIdentityAliases(site: string): boolean {
 }
 
 function canonicalBrowserConversationId(site: string, url: string | undefined, upstreamId: string | undefined): string | undefined {
-  if (site === "perplexity") return perplexityThreadId(upstreamId) ?? matchPath(url, /\/search\/([^/?#]+)/);
+  if (site === "claude") return matchPath(url, /\/chat\/([^/?#]+)/);
+  if (site === "perplexity") return perplexityThreadId(upstreamId) ?? matchPath(url, /\/(?:search|session)\/([^/?#]+)/);
   if (site === "deepseek") return matchPath(url, /\/a\/chat\/s\/([^/?#]+)/);
+  if (site === "kimi") return matchPath(url, /\/chat\/([^/?#]+)/);
   if (site === "grok") return matchPath(url, /\/(?:chat|c)\/([^/?#]+)/);
-  if (site === "microsoft-copilot") return matchPath(url, /\/(?:chats?|threads?)\/([^/?#]+)/);
+  if (site === "microsoft-copilot") return matchPath(url, /\/chat\/conversation\/([^/?#]+)/) ?? matchPath(url, /\/(?:chats?|threads?)\/(?!all(?:\/|$)|conversation(?:\/|$))([^/?#]+)/);
   if (site === "yuanbao") return matchPath(url, /\/chat\/[^/?#]+\/([^/?#]+)/);
   if (site === "gemini") return lastPathPart(url);
   if (site === "notebooklm") return matchPath(url, /\/notebook\/([^/?#]+)/);
   if (site === "google-ai-studio") return matchPath(url, /\/(?:app\/)?(?:u\/\d+\/)?prompts\/([^/?#]+)/);
-  if (site === "github-copilot") return matchPath(url, /\/copilot\/c\/([^/?#]+)/);
+  if (site === "github-copilot") return matchPath(url, /\/copilot\/(?:c|tasks)\/([^/?#]+)/);
   return upstreamId;
 }
 
 function perplexityThreadId(value: string | undefined): string | undefined {
   if (!value) return undefined;
-  const searchPrefix = /^search_(.+)$/.exec(value);
+  const searchPrefix = /^(?:search|session)_(.+)$/.exec(value);
   if (searchPrefix?.[1]) return searchPrefix[1];
-  const nestedSearchPrefix = /_search_(.+)$/.exec(value);
+  const nestedSearchPrefix = /_(?:search|session)_(.+)$/.exec(value);
   if (nestedSearchPrefix?.[1]) return nestedSearchPrefix[1];
   return value;
 }

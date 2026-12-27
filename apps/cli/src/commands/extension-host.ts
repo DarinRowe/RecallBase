@@ -2,15 +2,27 @@ import { readSync } from "node:fs";
 import type { BrowserExtensionCapturePayload, ExtensionHostRequest, ExtensionHostResponse, MessageAttachment, MessageCitation, MessageMedia } from "@recallbase/contracts";
 import type { ImportBatchInput } from "@recallbase/core";
 import type { CommandContext } from "./shared";
-import { encodeNativeMessage, parseNativeRequest, readNativeMessage } from "../extension/native-protocol";
+import { encodeNativeMessage, nativeConversationUrl, parseNativeRequest, readNativeMessage } from "../extension/native-protocol";
 import { assertSupportedBrowserCapture } from "../extension/supported-sites";
 import packageJson from "../../../../package.json";
 
 const RECALLBASE_VERSION = packageJson.version;
 
 export async function extensionHostCommand(context: CommandContext): Promise<void> {
-  const request = readNativeMessage((buffer, offset, length) => readSync(0, buffer, offset, length, null));
-  const response = await handleExtensionHostRequest(context, request);
+  let response: ExtensionHostResponse;
+  try {
+    const request = readNativeMessage((buffer, offset, length) => readSync(0, buffer, offset, length, null));
+    response = await handleExtensionHostRequest(context, request);
+  } catch (error) {
+    response = {
+      ok: false,
+      type: "error",
+      error: {
+        code: "protocol_error",
+        message: error instanceof Error ? error.message : "Native messaging request failed."
+      }
+    };
+  }
   await Bun.write(Bun.stdout, encodeNativeMessage(response));
 }
 
@@ -18,8 +30,25 @@ export async function handleExtensionHostRequest(
   context: CommandContext,
   requestOrValue: ExtensionHostRequest | unknown
 ): Promise<ExtensionHostResponse> {
+  let request: ExtensionHostRequest;
+  let batch: ImportBatchInput | undefined;
   try {
-    const request = isNativeRequest(requestOrValue) ? requestOrValue : parseNativeRequest(requestOrValue);
+    request = parseNativeRequest(requestOrValue);
+    if (request.type === "import") {
+      batch = capturePayloadToImportBatch(request.payload);
+    }
+  } catch (error) {
+    return {
+      ok: false,
+      type: "error",
+      error: {
+        code: "protocol_error",
+        message: error instanceof Error ? error.message : "Native messaging request failed."
+      }
+    };
+  }
+
+  try {
     if (request.type === "health") {
       return {
         ok: true,
@@ -34,8 +63,9 @@ export async function handleExtensionHostRequest(
       return { ok: true, type: "status", protocolVersion: 1, sources };
     }
 
-    const batch = capturePayloadToImportBatch(request.payload);
-    const result = context.db.importBatch(batch);
+    const result = request.payload.snapshot
+      ? context.db.importBrowserSnapshot(batch!, request.payload.snapshot)
+      : context.db.importBatch(batch!);
     return {
       ok: true,
       type: "import",
@@ -53,8 +83,8 @@ export async function handleExtensionHostRequest(
       ok: false,
       type: "error",
       error: {
-        code: "protocol_error",
-        message: error instanceof Error ? error.message : "Native messaging request failed."
+        code: "store_error",
+        message: error instanceof Error ? error.message : "Local store operation failed."
       }
     };
   }
@@ -63,12 +93,12 @@ export async function handleExtensionHostRequest(
 export function capturePayloadToImportBatch(payload: BrowserExtensionCapturePayload): ImportBatchInput {
   if (!/^[a-zA-Z0-9_-]{1,96}$/.test(payload.sourceId)) throw new Error("Invalid sourceId.");
   assertSupportedBrowserCapture(payload);
-  const safeSourceUrl = sanitizeMetadataUrl(payload.url) ?? payload.url;
+  const safeSourceUrl = nativeConversationUrl(payload.site, payload.url);
   const evidenceUri = `browser-extension://captures/${encodeURIComponent(payload.captureSignature)}`;
   return {
     sourceId: payload.sourceId,
     sourceLabel: payload.sourceLabel,
-    scope: "partial",
+    scope: payload.snapshot ? "conversations" : "partial",
     confidence: "experimental",
     confidenceReason: "Browser extension native messaging payload schema v1.",
     schemaFingerprint: "browser-extension-native-message-v1",
@@ -102,7 +132,6 @@ export function capturePayloadToImportBatch(payload: BrowserExtensionCapturePayl
             ...safeMediaMetadata(message.media)
           };
         }),
-        diagnostics: payload.diagnostics,
         metadata: {
           url: safeSourceUrl,
           site: payload.site,
@@ -116,10 +145,6 @@ export function capturePayloadToImportBatch(payload: BrowserExtensionCapturePayl
   };
 }
 
-function isNativeRequest(value: unknown): value is ExtensionHostRequest {
-  return typeof value === "object" && value !== null && "type" in value && "protocolVersion" in value;
-}
-
 function safeAttachmentsMetadata(attachments: MessageAttachment[] | undefined): { attachments?: MessageAttachment[] } {
   const safe = (attachments ?? []).flatMap((item) => {
     const normalized: MessageAttachment = { name: item.name };
@@ -127,11 +152,13 @@ function safeAttachmentsMetadata(attachments: MessageAttachment[] | undefined): 
     if (item.mimeType) normalized.mimeType = item.mimeType;
     if (item.sizeBytes !== undefined) normalized.sizeBytes = item.sizeBytes;
     const url = item.url ? sanitizeAssetUrl(item.url) : undefined;
-    if (item.url && !url) return [];
     if (url) normalized.url = url;
     if (item.width !== undefined) normalized.width = item.width;
     if (item.height !== undefined) normalized.height = item.height;
     if (item.source) normalized.source = item.source;
+    if (item.origin === "uploaded" || item.origin === "generated" || item.origin === "connected" || item.origin === "unknown") {
+      normalized.origin = item.origin;
+    }
     return [normalized];
   });
   return safe.length > 0 ? { attachments: safe } : {};
@@ -141,7 +168,12 @@ function safeCitationsMetadata(citations: MessageCitation[] | undefined): { cita
   const safe = (citations ?? []).flatMap((citation) => {
     const url = sanitizeMetadataUrl(citation.url);
     if (!url) return [];
-    return [{ ...citation, url }];
+    const normalized: MessageCitation = { url };
+    if (citation.title) normalized.title = citation.title;
+    if (citation.source) normalized.source = citation.source;
+    if (citation.type) normalized.type = citation.type;
+    if (citation.matchedText) normalized.matchedText = citation.matchedText;
+    return [normalized];
   });
   return safe.length > 0 ? { citations: safe } : {};
 }

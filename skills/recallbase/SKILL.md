@@ -24,6 +24,8 @@ Local discovery preserves archived conversations outside the current scan.
 3. Inspect the JSON envelope. Continue only from `ok: true`; for `ok: false`, use `error.code`, `message`, and `hint` to explain or recover.
 4. Open only the strongest candidates. When search returns `matchedMessageId`, retrieve bounded evidence with `rb open <conversation-id> --message <matched-message-id> --context 1 --json`; widen context up to 5 only when needed, then open the full conversation only if the bounded evidence still cannot support the answer. Search results also provide the stable reference `recallbase:conversation/<id>`.
 
+For complete multipart browser snapshots, search continues to show the previous revision until every part arrives. Partial captures can retain older messages.
+
 Search results are candidates; opened messages are evidence. An incidental implementation mention does not establish a recommendation or decision.
 
 Retrieval is complete when the evidence answers the question or the available source coverage proves the relevant history is absent or incomplete.

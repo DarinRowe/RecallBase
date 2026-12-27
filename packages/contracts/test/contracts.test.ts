@@ -172,6 +172,7 @@ describe("browser site contract", () => {
       "perplexity",
       "notebooklm",
       "google-ai-studio",
+      "genspark",
       "github-copilot",
       "microsoft-copilot"
     ]);
