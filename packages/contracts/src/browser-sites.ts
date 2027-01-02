@@ -90,7 +90,7 @@ export const browserSites = [
     hostPermissionPatterns: ["https://github.com/*"],
     contentScriptMatches: ["https://github.com/copilot*"]
   }),
-  site("microsoft-copilot", "Microsoft Copilot", ["copilot.microsoft.com", "copilot.com"], /^\/($|chat\/conversation\/[^/]+|chats?\/(?!all(?:\/|$)|conversation(?:\/|$))[^/]+|threads?\/[^/]+)/, {
+  site("microsoft-copilot", "Microsoft Copilot", ["copilot.microsoft.com", "copilot.com", "copilot.cloud.microsoft"], /^\/($|chat\/conversation\/[^/]+|chats?\/(?!all(?:\/|$)|blocked(?:\/|$)|conversation(?:\/|$))[^/]+|threads?\/[^/]+)/, {
     assetHostPermissionPatterns: ["https://copilot.microsoft.com/images/*", "https://copilot.microsoft.com/th/id/*"]
   })
 ] as const satisfies readonly BrowserSiteContract[];

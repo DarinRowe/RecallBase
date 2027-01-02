@@ -250,4 +250,24 @@ describe("browser site contract", () => {
       })?.id).toBe("qianwen");
     }
   });
+
+  test("accepts copilot.com and copilot.cloud.microsoft conversation URLs while rejecting /chat/blocked", () => {
+    for (const url of [
+      "https://copilot.com/chat/conversation/5549871d-fb86-4ecb-9d93-53e00357bc77",
+      "https://copilot.cloud.microsoft/chat/conversation/5549871d-fb86-4ecb-9d93-53e00357bc77"
+    ]) {
+      expect(findBrowserSiteForCapture({
+        site: "microsoft-copilot",
+        sourceId: "browser-extension-microsoft-copilot",
+        sourceLabel: "Microsoft Copilot",
+        url
+      })?.id).toBe("microsoft-copilot");
+    }
+    expect(findBrowserSiteForCapture({
+      site: "microsoft-copilot",
+      sourceId: "browser-extension-microsoft-copilot",
+      sourceLabel: "Microsoft Copilot",
+      url: "https://copilot.cloud.microsoft/chat/blocked"
+    })).toBeUndefined();
+  });
 });
