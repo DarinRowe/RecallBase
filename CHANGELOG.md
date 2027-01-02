@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Enabled local imports of Genspark projects, channels and threads, preserved attachment `origin` and citation `type`/`matchedText` fields across the native protocol, and classified native host protocol vs retryable store errors with SQLite `busy_timeout`. Updated browser routes for Kimi, NotebookLM, Copilot and Perplexity. The native host accepts full 2 MiB capture segments.
 
+- Accepted Microsoft Copilot's migrated `copilot.cloud.microsoft/chat/conversation/` capture URLs alongside `copilot.com` and `copilot.microsoft.com`, while rejecting `/chat/blocked` error pages.
+
 ### Changed
 
 - Switched project license from MIT to the source-available [MIT + NO CLAUDE License (`MITNC-1.0`, `LicenseRef-MITNC-1.0`)](LICENSE).
